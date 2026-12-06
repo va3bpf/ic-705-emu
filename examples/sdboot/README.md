@@ -19,8 +19,9 @@ python3 ic705_emu.py examples/sdboot/sdboot.bin --sd examples/sdboot/card.img
 creating the card first if needed: a 64 MiB FAT32 image.
 
 In `ic705_panel.py`, choose `examples/sdboot/sdboot.bin` as the firmware.
-Under "SD card", enter `examples/sdboot/card.img`. The path is relative to
-the emulator directory on the computer that runs the emulator.
+Under "SD card", Browse to `examples\sdboot\card.img` (Local), or enter
+`examples/sdboot/card.img` (Remote: a path relative to the emulator
+directory on the host).
 
 The loader prints each step on the LCD and on SCIF0. The serial log, or
 `nc 127.0.0.1 4511` with `--vnc 11`, shows:

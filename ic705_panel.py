@@ -761,10 +761,24 @@ def window(session, scale):
     ttk.Label(sd_box, text="SD card", style="Head.TLabel").grid(row=0, column=0, sticky="w")
     ttk.Checkbutton(sd_box, text="Insert a card",
                     variable=fields["sd"]).grid(row=1, column=0, sticky="w", pady=(4, 0))
-    sd_path = field(sd_box, fields["sd_path"], "default: sd.img beside the saved settings")
-    sd_path.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-    ttk.Label(sd_box, text="Image path on the emulator's computer (WSL or the Pi). "
-                           "A missing file is made as a blank 4 GB card.",
+    sd_line = ttk.Frame(sd_box)
+    sd_line.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    sd_line.columnconfigure(0, weight=1)
+    sd_path = field(sd_line, fields["sd_path"], "default: sd.img beside the saved settings")
+    sd_path.grid(row=0, column=0, sticky="ew")
+
+    def browse_sd(event=None):
+        path = filedialog.askopenfilename(
+            parent=root, title="SD card image",
+            filetypes=[("Card image", "*.img"), ("All files", "*")])
+        if path:
+            fields["sd_path"].set(path)
+
+    sd_browse = ttk.Button(sd_line, text="Browse…", command=browse_sd)
+    sd_browse.grid(row=0, column=1, padx=(6, 0))
+    ttk.Label(sd_box, text="Local: a file on this computer. Remote: a path on the host; "
+                           "Browse is for Local only. A missing file is made as a blank "
+                           "4 GB card.",
               style="Hint.TLabel", wraplength=int(350 * k)).grid(row=3, column=0, sticky="w",
                                                                 pady=(4, 0))
 
@@ -983,6 +997,8 @@ def window(session, scale):
             log_clear.grid_remove()
             log_toggle.configure(text="▸  Serial log")
         sd_path.state(["!disabled"] if fields["sd"].get() else ["disabled"])
+        sd_browse.state(["!disabled"] if fields["sd"].get() and fields["mode"].get() != "remote"
+                        else ["disabled"])
         paint_cards()
         state["status"] = None
         session.update_config({k: v.get() for k, v in fields.items()})
@@ -1433,6 +1449,8 @@ class Session:
             options += ["--subcpu", self.icom_firmware]   # Icom's sub-CPU beside your firmware
         if self.config.get("sd", True):
             sd = self.config.get("sd_path", "").strip().strip('"')
+            if sd and not self.remote and (sd[1:3] in (":\\", ":/") or "\\" in sd):
+                sd = local_path((ROOT / sd).resolve())    # a Windows path, as WSL sees it
             options += ["--sd"] + ([sd] if sd else [])
         command = ["python3", "ic705_emu.py", firmware] + options
         self.status = f"starting {self.name} ..."

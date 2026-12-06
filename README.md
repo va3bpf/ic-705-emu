@@ -138,8 +138,9 @@ choose the firmware (a local `.bin` or `.dat`, uploaded first for a remote
 host, or a path on the host), Local (WSL on Windows, or directly on Linux)
 or Remote (host, user, and a password or empty for your ssh key), and
 whether Icom's sub-CPU runs beside your `.bin`. "SD card" (on by default)
-inserts a card: `--sd` with the image path you type, a path on the computer
-that runs the emulator, or the default `sd.img`. Start/Stop, Restart (F5,
+inserts a card: `--sd` with the image you browse to or type, or the default
+`sd.img`. Locally Browse picks a file on this computer; for a remote host,
+type a path on the host. Start/Stop, Restart (F5,
 after a rebuild) and Screenshot are there too. Every change is saved at
 once in `~/.ic705_panel.json` (the password encrypted with Windows DPAPI)
 and used at the next start; a saved firmware starts by itself.
