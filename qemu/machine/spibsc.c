@@ -18,11 +18,16 @@
  * words go to flash lowest byte first, so XIP reads return what the firmware had in RAM (it
  * memcmp()s flash against its buffer afterwards). NOR semantics: program ANDs, erase sets 0xff.
  *
+ * The IC-705 board (RZA1H_BOARD=ic705) has a 16 MiB ISSI IS25LP128 instead: RDID 9D 60 18.
+ * Its updater writes the inactive image slot at 0x600000..0xBF0000 and the slot marker at
+ * 0xBF0000, so with the IC-7300's 8 MiB size those writes wrapped onto slot A (fixed
+ * 2026-12-06).
+ *
  * Flash commands: 06 WREN, 04 WRDI, 05 RDSR, 01 WRSR, 9F RDID (1C 70 17), 03/0B read,
  * 02 page program (wraps in the 256-byte page), 20 4K erase, D8 64K erase, C7/60 chip erase.
  * Program/erase need WEL, which they clear. The flash is never busy (WIP reads 0).
  *
- * `-global rza1h-spibsc.save-file=PATH` writes the whole 8 MiB flash to PATH after every
+ * `-global rza1h-spibsc.save-file=PATH` writes the whole flash to PATH after every
  * erase/program, so an update's result survives into the next run (-kernel PATH).
  *
  * RZA1H_DEBUG=spibsc logs each command.
@@ -57,7 +62,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(RZA1HSpibscState, RZA1H_SPIBSC)
 #define SMENR_CDE     (1 << 14)
 #define CMNSR_TEND    (1 << 0)
 
-#define FLASH_SIZE    (8 * 1024 * 1024)     /* EN25Q64 */
+/* IC-7300: EN25Q64, 8 MiB; IC-705: IS25LP128, 16 MiB */
+#define FLASH_SIZE    (rza1h_board_ic705() ? 16 * 1024 * 1024 : 8 * 1024 * 1024)
 #define FLASH_PAGE    256
 #define SR_WIP        (1 << 0)
 #define SR_WEL        (1 << 1)
@@ -184,7 +190,9 @@ static void flash_data_out(RZA1HSpibscState *s, uint8_t b)      /* host -> flash
 
 static uint8_t flash_data_in(RZA1HSpibscState *s)               /* flash -> host */
 {
-    static const uint8_t rdid[3] = { 0x1c, 0x70, 0x17 };
+    static const uint8_t rdid_ic7300[3] = { 0x1c, 0x70, 0x17 };   /* EN25Q64 */
+    static const uint8_t rdid_ic705[3] = { 0x9d, 0x60, 0x18 };    /* IS25LP128 */
+    const uint8_t *rdid = rza1h_board_ic705() ? rdid_ic705 : rdid_ic7300;
     uint8_t b = 0xff;
 
     switch (s->cmd) {
