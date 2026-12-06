@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -76,7 +77,51 @@ def serial_args(vnc, screenshot):
             "-serial", "chardev:log", "-serial", "chardev:log"]
 
 
-def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None):
+SD_SIZE = 4 << 30                       # SDHC; QEMU's sd-card wants a power of two
+SD_START = 8192                         # partition start, as SD cards ship (4 MiB)
+
+
+def make_sd_card(path, size=SD_SIZE):
+    """Write a blank, formatted SD card image: an MBR with one FAT32 partition
+    holding an empty root directory. The file is sparse. The firmware finds no
+    file system on an unformatted card, so it needs one to make its folders."""
+    sectors = size // 512
+    part = sectors - SD_START
+    reserved, fats, per_cluster = 32, 2, 8         # 4 KiB clusters
+    # FAT size by the FAT32 specification's formula
+    fat = -(-(part - reserved) // ((256 * per_cluster + fats) // 2))
+    clusters = (part - reserved - fats * fat) // per_cluster
+
+    mbr = bytearray(512)
+    mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x0C, b"\xfe\xff\xff",
+                               SD_START, part)
+    mbr[510:512] = b"\x55\xaa"
+
+    boot = bytearray(512)
+    boot[0:90] = struct.pack(
+        "<3s8sHBHBHHBHHHII" "IHHIHH12sBBBI11s8s",
+        b"\xeb\x58\x90", b"MSWIN4.1", 512, per_cluster, reserved, fats, 0, 0, 0xF8, 0,
+        63, 255, SD_START, part,
+        fat, 0, 0, 2, 1, 6, bytes(12), 0x80, 0, 0x29, 0x705, b"NO NAME    ", b"FAT32   ")
+    boot[510:512] = b"\x55\xaa"
+    info = bytearray(512)
+    struct.pack_into("<I", info, 0, 0x41615252)
+    struct.pack_into("<III", info, 484, 0x61417272, clusters - 1, 3)
+    info[510:512] = b"\x55\xaa"
+    table = struct.pack("<III", 0x0FFFFFF8, 0x0FFFFFFF, 0x0FFFFFFF)   # cluster 2 = root
+
+    with open(path, "wb") as card:
+        card.truncate(size)
+        for offset, data in [(0, mbr), (SD_START, boot), (SD_START + 1, info),
+                             (SD_START + 6, boot), (SD_START + 7, info)]:
+            card.seek(offset * 512)
+            card.write(data)
+        for copy in range(fats):
+            card.seek((SD_START + reserved + copy * fat) * 512)
+            card.write(table)
+
+
+def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None, sd=None):
     # Main CPU and sub-CPU run side by side over the same virtual time, each at
     # its own speed: the Cortex-A9 at 2^shift ns per instruction, the 16 MHz
     # STM32L0 at 32 times that. quantum_us bounds how far one runs ahead of the
@@ -113,6 +158,9 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None)
         if vnc is not None and not screenshot:
             # control port for ic705_panel.py's front panel (keys, knobs, dial, POWER)
             command += ["-qmp", f"tcp:127.0.0.1:{4400 + vnc},server=on,wait=off"]
+        if sd is not None:
+            # the SD slot (SDHI0); without a card the radio sees an empty slot
+            command += ["-drive", f"if=sd,format=raw,file={sd}"]
         with subprocess.Popen(command, env=env) as process:
             try:
                 with socket.socket(socket.AF_UNIX) as connection:
@@ -256,6 +304,10 @@ def main():
                         help="no local window: serve the LCD as VNC display N on 127.0.0.1 "
                              "(port 5900+N) and a QMP control port on 4400+N, for "
                              "ic705_panel.py over an SSH tunnel")
+    parser.add_argument("--sd", type=Path, nargs="?", const=True, metavar="IMG",
+                        help="insert an SD card: a raw image whose size is a power of two. "
+                             "Without IMG, sd.img beside the saved EEPROM. A missing image "
+                             "is created as a blank 4 GiB FAT32 card")
     args = parser.parse_args()
     # SIGTERM and SIGHUP exit through the normal path, so QEMU is stopped
     # instead of being left running
@@ -272,6 +324,8 @@ def main():
         if args.firmware.suffix.lower() == ".bin":
             if args.prepare:
                 parser.error("--prepare is for Icom .dat packages")
+            if args.sd is not None:
+                parser.error("--sd is for Icom .dat packages")
             screenshot = args.screenshot.resolve() if args.screenshot else None
             sub_images = None
             if args.subcpu and args.subcpu.is_file():
@@ -287,6 +341,15 @@ def main():
             print(images)
             return 0
         screenshot = args.screenshot.resolve() if args.screenshot else None
+        sd = None
+        if args.sd is not None:
+            sd = (images / "sd.img" if args.sd is True else args.sd).resolve()
+            if not sd.exists():
+                make_sd_card(sd)
+                print(f"ic705: created a blank SD card, {sd}", file=sys.stderr)
+            size = sd.stat().st_size
+            if size == 0 or size & (size - 1):
+                raise ValueError(f"{sd}: an SD card image's size must be a power of two")
         import fcntl
 
         with (images / "eeprom.lock").open("a") as lock:
@@ -295,7 +358,7 @@ def main():
             except BlockingIOError:
                 raise ValueError("This firmware profile is already running.") from None
             return run(args.qemu.resolve(), images, screenshot, args.seconds or 300, args.clock_shift,
-                       args.io_wait, args.quantum, args.vnc)
+                       args.io_wait, args.quantum, args.vnc, sd)
     except (OSError, ImportError, ValueError, RuntimeError) as error:
         parser.exit(1, f"ic705: {error}\n")
     except KeyboardInterrupt:

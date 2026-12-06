@@ -250,7 +250,11 @@ system-tick fix that took boot from 97 s to 8 s wall.
    Afterwards directory listing fails (the homebrew picker shows no apps), Voice TX REC reports
    "not formatted in FAT/FAT32", and SD Card Info won't open. Save alone was fine in an
    interactive run. Found 2026-09-25 by `ram_marker_sweep.py`, which runs save/load last because
-   of it. Not investigated.
+   of it. Not investigated. Possible cause, not yet checked on the IC-7300 (2026-12-06):
+   `sdhi.c` left its DMA request high between the blocks of a multi-block transfer, and
+   `dmac.c` moves a block only on a rising edge, so every CMD18/CMD25 stalled after its
+   first block. On the IC-705 this stopped the card from mounting at all; after the fix
+   its Save and Load Setting both work.
 4. **A one-off hang after a CI-V band change** (`05` to 7.1 MHz) with `--icount off`: the
    waterfall kept scrolling, but CI-V and the UI stopped. Not reproduced in 16 further band-change
    rounds, with or without the sweep's RAM markers. Not investigated.

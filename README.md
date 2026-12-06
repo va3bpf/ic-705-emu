@@ -26,9 +26,11 @@ yourself; the launcher decodes it locally.
 - Settings persist in an emulated 2 Mbit EEPROM between sessions
 - Wi-Fi module (TI SimpleLink) and GNSS receiver answer the firmware's
   control traffic, so it sees no errors. No networking, no position fix.
+- SD card (`--sd`): the firmware mounts it and creates its folders.
+  SD Card Info, Save Setting and Load Setting work.
 
 Not emulated: RF, audio, the DSPs' signal processing (their version
-handshakes are answered), the FPGA's logic, Bluetooth, the SD card.
+handshakes are answered), the FPGA's logic, Bluetooth.
 
 ## Speed
 
@@ -81,7 +83,11 @@ arrows turn the main dial; `m` MENU, `f` FUNCTION, `q` QUICK, `s` M.SCOPE,
 The launcher decodes the package into
 `${XDG_STATE_HOME:-~/.local/state}/ic705/<hash>/`, which also holds the EEPROM.
 `--prepare` only decodes. `--screenshot lcd.png --seconds 60` runs headless
-and saves the LCD. `--vnc N` serves the LCD over VNC on display N, with QMP on
+and saves the LCD. `--sd` inserts an SD card, `sd.img` in the same directory;
+the first run creates it as a blank 4 GiB FAT32 card (a sparse file).
+`--sd IMG` uses another raw image; its size must be a power of two, and it
+needs a partition table with a FAT partition, like a real card. Loop-mount
+the partition (offset 4 MiB for a created card) to read what the radio wrote. `--vnc N` serves the LCD over VNC on display N, with QMP on
 port 4400+N, both on 127.0.0.1.
 
 ## Run on a Raspberry Pi, show it on Windows

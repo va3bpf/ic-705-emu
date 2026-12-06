@@ -84,6 +84,7 @@ EEPROM starts in Japanese.
 | DSP/FPGA image flash | RSPI4, SPI NOR | DSP program read at boot | backed by the package's DSP image |
 | FPGA | | configuration handshake | done at once |
 | Sub-CPU | SCIF3 + handshake lines | its own firmware (aux2) | STM32L0 model running the decoded image; see IO_MAP.md |
+| SD card | SDHI0 (`0xE804E000`), DMAC channel 7 for sectors | SD/SDHC bring-up, then single- and multi-block reads and writes; makes its `IC-705/` folders on a FAT32 card | the shared `sdhi.c` with QEMU's `sd-card`; `--sd` attaches an image [VM] |
 
 A full-screen RGB565 boot logo would sit at flash `0xFC0000` with the tag
 "ICOM INC 2019.12" at `0x18FFFFF0`. The package does not carry it, so the
@@ -92,4 +93,4 @@ firmware skips it [FW].
 ## Not modelled
 
 RF, audio samples, the DSPs' signal processing, the FPGA's logic, Bluetooth,
-the SD card, networking and a GNSS fix.
+networking and a GNSS fix.

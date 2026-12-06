@@ -1,5 +1,6 @@
 /*
- * RZ/A1H SD Host Interface (SDHI) channel 0 -- the IC-7300's SD card slot.
+ * RZ/A1H SD Host Interface (SDHI) channel 0 -- the SD card slot of the
+ * IC-7300 and of the IC-705 (same base, DMA channel 7 and GIC lines).
  *
  * Why SDHI and not MMCIF (2026-09-24): body.bin never references MMCIF's
  * base (0xE804C800, mmc.c) -- the long-standing "zero xrefs" mystery -- but
@@ -343,6 +344,10 @@ static void sdhi_block_done(RZA1HSdhiState *s)
     s->blocks++;
     rza1h_debug("sdhi", "%s block done, %u left", s->phase == SDHI_READ ? "read" : "write",
                s->blocks_left == UINT32_MAX ? UINT32_MAX : s->blocks_left - 1);
+    /* Drop the DMA request now the buffer is drained/filled: dmac.c moves a
+     * block on its rising edge, so without this a multi-block CMD18/CMD25
+     * stalled after the first block (the IC-705's FAT boot-sector read). */
+    sdhi_update_irq(s);
     if (s->blocks_left != UINT32_MAX && --s->blocks_left == 0) {
         sdhi_finish(s, s->auto_cmd12);
     } else {
