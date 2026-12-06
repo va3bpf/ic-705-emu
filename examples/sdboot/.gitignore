@@ -1,0 +1,5 @@
+*.elf
+*.bin
+*.img
+*.png
+!screen.png

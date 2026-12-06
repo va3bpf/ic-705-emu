@@ -87,7 +87,13 @@ def make_sd_card(path, size=SD_SIZE):
     file system on an unformatted card, so it needs one to make its folders."""
     sectors = size // 512
     part = sectors - SD_START
-    reserved, fats, per_cluster = 32, 2, 8         # 4 KiB clusters
+    if part < 66600:
+        raise ValueError("an SD card image for FAT32 needs at least 64 MiB")
+    reserved, fats = 32, 2
+    # cluster size as Microsoft's format table: 512 B up to 260 MB, 4 KiB up to
+    # 8 GB, then 8 and 16 KiB; FAT32 needs at least 65525 clusters
+    per_cluster = next(n for limit, n in ((532480, 1), (16777216, 8), (33554432, 16))
+                       if part <= limit) if part <= 33554432 else 32
     # FAT size by the FAT32 specification's formula
     fat = -(-(part - reserved) // ((256 * per_cluster + fats) // 2))
     clusters = (part - reserved - fats * fat) // per_cluster
@@ -158,9 +164,7 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None,
         if vnc is not None and not screenshot:
             # control port for ic705_panel.py's front panel (keys, knobs, dial, POWER)
             command += ["-qmp", f"tcp:127.0.0.1:{4400 + vnc},server=on,wait=off"]
-        if sd is not None:
-            # the SD slot (SDHI0); without a card the radio sees an empty slot
-            command += ["-drive", f"if=sd,format=raw,file={sd}"]
+        command += sd_args(sd)
         with subprocess.Popen(command, env=env) as process:
             try:
                 with socket.socket(socket.AF_UNIX) as connection:
@@ -222,8 +226,29 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None,
                         process.kill()
 
 
+def sd_image(arg, directory):
+    """The SD card image for --sd (None: no card). True means sd.img in
+    @directory. A missing image is created as a blank card."""
+    if arg is None:
+        return None
+    sd = (directory / "sd.img" if arg is True else arg.expanduser()).resolve()
+    if not sd.exists():
+        sd.parent.mkdir(parents=True, exist_ok=True)
+        make_sd_card(sd)
+        print(f"ic705: created a blank SD card, {sd}", file=sys.stderr)
+    size = sd.stat().st_size
+    if size == 0 or size & (size - 1):
+        raise ValueError(f"{sd}: an SD card image's size must be a power of two")
+    return sd
+
+
+def sd_args(sd):
+    """QEMU arguments for the SD slot (SDHI0); without a card the slot is empty."""
+    return [] if sd is None else ["-drive", f"if=sd,format=raw,file={sd}"]
+
+
 def run_image(qemu, image, screenshot, seconds, vnc=None, sub_images=None,
-              shift=1, io_wait=128, quantum_us=20):
+              shift=1, io_wait=128, quantum_us=20, sd=None):
     """Boot a bare-metal flat image (e.g. examples/hello) at the flash base, on
     the IC-705 board: LCD, PWRK deep-standby wake, touch, port-8 knobs and main
     dial reach the image. With sub_images (a prepared Icom package) Icom's own
@@ -251,7 +276,7 @@ def run_image(qemu, image, screenshot, seconds, vnc=None, sub_images=None,
             else f"vnc=127.0.0.1:{vnc}" if vnc is not None
             else "gtk,zoom-to-fit=on",
             *serial_args(vnc, screenshot), "-monitor", "none", *icount,
-            "-qmp", f"unix:{monitor},server=on,wait=off",
+            "-qmp", f"unix:{monitor},server=on,wait=off", *sd_args(sd),
         ]
         if vnc is not None and not screenshot:
             command += ["-qmp", f"tcp:127.0.0.1:{4400 + vnc},server=on,wait=off"]
@@ -306,8 +331,9 @@ def main():
                              "ic705_panel.py over an SSH tunnel")
     parser.add_argument("--sd", type=Path, nargs="?", const=True, metavar="IMG",
                         help="insert an SD card: a raw image whose size is a power of two. "
-                             "Without IMG, sd.img beside the saved EEPROM. A missing image "
-                             "is created as a blank 4 GiB FAT32 card")
+                             "Without IMG, sd.img beside the saved EEPROM (for a .bin, in "
+                             "the state directory). A missing image is created as a blank "
+                             "4 GiB FAT32 card")
     args = parser.parse_args()
     # SIGTERM and SIGHUP exit through the normal path, so QEMU is stopped
     # instead of being left running
@@ -324,9 +350,8 @@ def main():
         if args.firmware.suffix.lower() == ".bin":
             if args.prepare:
                 parser.error("--prepare is for Icom .dat packages")
-            if args.sd is not None:
-                parser.error("--sd is for Icom .dat packages")
             screenshot = args.screenshot.resolve() if args.screenshot else None
+            sd = sd_image(args.sd, STATE)
             sub_images = None
             if args.subcpu and args.subcpu.is_file():
                 sub_images = prepare(args.subcpu)
@@ -335,22 +360,13 @@ def main():
                       file=sys.stderr)
             return run_image(args.qemu.resolve(), args.firmware.resolve(), screenshot,
                              args.seconds or 2, args.vnc, sub_images, args.clock_shift,
-                             args.io_wait, args.quantum)
+                             args.io_wait, args.quantum, sd)
         images = prepare(args.firmware)
         if args.prepare:
             print(images)
             return 0
         screenshot = args.screenshot.resolve() if args.screenshot else None
-        sd = None
-        if args.sd is not None:
-            sd = (images / "sd.img" if args.sd is True else args.sd.expanduser()).resolve()
-            if not sd.exists():
-                sd.parent.mkdir(parents=True, exist_ok=True)
-                make_sd_card(sd)
-                print(f"ic705: created a blank SD card, {sd}", file=sys.stderr)
-            size = sd.stat().st_size
-            if size == 0 or size & (size - 1):
-                raise ValueError(f"{sd}: an SD card image's size must be a power of two")
+        sd = sd_image(args.sd, images)
         import fcntl
 
         with (images / "eeprom.lock").open("a") as lock:

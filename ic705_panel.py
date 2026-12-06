@@ -759,7 +759,7 @@ def window(session, scale):
     sd_box.grid(row=3, column=0, sticky="ew", pady=(18, 0))
     sd_box.columnconfigure(0, weight=1)
     ttk.Label(sd_box, text="SD card", style="Head.TLabel").grid(row=0, column=0, sticky="w")
-    ttk.Checkbutton(sd_box, text="Insert a card (with a .dat)",
+    ttk.Checkbutton(sd_box, text="Insert a card",
                     variable=fields["sd"]).grid(row=1, column=0, sticky="w", pady=(4, 0))
     sd_path = field(sd_box, fields["sd_path"], "default: sd.img beside the saved settings")
     sd_path.grid(row=2, column=0, sticky="ew", pady=(6, 0))
@@ -1431,7 +1431,7 @@ class Session:
         options = ["--vnc", str(a.display)]
         if self.config.get("subcpu") and self.name.lower().endswith(".bin"):
             options += ["--subcpu", self.icom_firmware]   # Icom's sub-CPU beside your firmware
-        if self.config.get("sd", True) and self.name.lower().endswith(".dat"):
+        if self.config.get("sd", True):
             sd = self.config.get("sd_path", "").strip().strip('"')
             options += ["--sd"] + ([sd] if sd else [])
         command = ["python3", "ic705_emu.py", firmware] + options

@@ -138,8 +138,8 @@ choose the firmware (a local `.bin` or `.dat`, uploaded first for a remote
 host, or a path on the host), Local (WSL on Windows, or directly on Linux)
 or Remote (host, user, and a password or empty for your ssh key), and
 whether Icom's sub-CPU runs beside your `.bin`. "SD card" (on by default)
-inserts a card with a `.dat`: `--sd` with the image path you type, a path
-on the computer that runs the emulator, or the default `sd.img`. Start/Stop, Restart (F5,
+inserts a card: `--sd` with the image path you type, a path on the computer
+that runs the emulator, or the default `sd.img`. Start/Stop, Restart (F5,
 after a rebuild) and Screenshot are there too. Every change is saved at
 once in `~/.ic705_panel.json` (the password encrypted with Windows DPAPI)
 and used at the next start; a saved firmware starts by itself.
@@ -183,6 +183,9 @@ nothing. PTT is not on the panel.
 - `examples/lvgl`: a starting point for third-party firmware: FreeRTOS
   tasks and an LVGL user interface on the touch screen, tuned with the
   main dial. See [examples/lvgl/README.md](examples/lvgl/README.md).
+- `examples/sdboot`: a loader in flash that reads `BOOT.BIN` from the SD
+  card (FAT16/FAT32) into RAM and runs it, with an example program for the
+  card. See [examples/sdboot/README.md](examples/sdboot/README.md).
 
 ```sh
 sh examples/power/build.sh
@@ -190,7 +193,8 @@ python3 ic705_emu.py examples/power/power.bin        # local GTK window, `p` = P
 ```
 
 A `.bin` runs on the IC-705 board, so POWER, touch, the knobs and the main
-dial reach it. `--subcpu` adds the sub-CPU firmware from an Icom package
+dial reach it. `--sd IMG` inserts an SD card for it too (bare `--sd`: `sd.img`
+in the state directory). `--subcpu` adds the sub-CPU firmware from an Icom package
 (panel keys, LEDs); both CPUs then run under `-icount`. `ic705_panel.py
 --load FILE` sends a local `.bin` or `.dat` to the remote host and runs it
 there (add `--subcpu` for the sub-CPU from `--firmware`):
@@ -224,7 +228,7 @@ python ic705_panel.py --host user@raspberrypi.local --load examples/power/power.
 | `qemu/ic705/` | Device models written by this project (IC-705 board and RZ/A1H blocks), one file per device |
 | `qemu/patches/` | Changes to QEMU itself: build glue, icount and TCG speed-ups |
 | `decoder/` | Icom `.dat` firmware package decoder |
-| `examples/` | Programs for the main CPU: hello, power on/off, LVGL + FreeRTOS |
+| `examples/` | Programs for the main CPU: hello, power on/off, LVGL + FreeRTOS, a loader for programs on the SD card |
 | `docs/` | Hardware and firmware notes ([board behaviour](docs/ic705/BOARD.md), [I/O map](docs/ic705/IO_MAP.md)), [speed history](docs/speed.md), [how the emulator works](docs/emulator.html) |
 | `NOTICE.md` | Origin and licence of each part |
 
