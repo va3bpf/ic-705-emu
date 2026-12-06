@@ -343,8 +343,9 @@ def main():
         screenshot = args.screenshot.resolve() if args.screenshot else None
         sd = None
         if args.sd is not None:
-            sd = (images / "sd.img" if args.sd is True else args.sd).resolve()
+            sd = (images / "sd.img" if args.sd is True else args.sd.expanduser()).resolve()
             if not sd.exists():
+                sd.parent.mkdir(parents=True, exist_ok=True)
                 make_sd_card(sd)
                 print(f"ic705: created a blank SD card, {sd}", file=sys.stderr)
             size = sd.stat().st_size

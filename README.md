@@ -137,7 +137,9 @@ the loader and, once something runs, the front panel it owns. In the loader
 choose the firmware (a local `.bin` or `.dat`, uploaded first for a remote
 host, or a path on the host), Local (WSL on Windows, or directly on Linux)
 or Remote (host, user, and a password or empty for your ssh key), and
-whether Icom's sub-CPU runs beside your `.bin`. Start/Stop, Restart (F5,
+whether Icom's sub-CPU runs beside your `.bin`. "SD card" (on by default)
+inserts a card with a `.dat`: `--sd` with the image path you type, a path
+on the computer that runs the emulator, or the default `sd.img`. Start/Stop, Restart (F5,
 after a rebuild) and Screenshot are there too. Every change is saved at
 once in `~/.ic705_panel.json` (the password encrypted with Windows DPAPI)
 and used at the next start; a saved firmware starts by itself.

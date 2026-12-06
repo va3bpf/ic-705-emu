@@ -681,6 +681,8 @@ def window(session, scale):
         "user": tk.StringVar(value=cfg.get("user", "")),
         "password": tk.StringVar(value=session.password),
         "subcpu": tk.BooleanVar(value=cfg.get("subcpu", False)),
+        "sd": tk.BooleanVar(value=cfg.get("sd", True)),
+        "sd_path": tk.StringVar(value=cfg.get("sd_path", "")),
         "log_open": tk.BooleanVar(value=cfg.get("log_open", False)),
     }
 
@@ -752,11 +754,25 @@ def window(session, scale):
     ttk.Checkbutton(body, text="Also run Icom's sub-CPU firmware (with a .bin)",
                     variable=fields["subcpu"]).grid(row=2, column=0, sticky="w", pady=(8, 0))
 
+    # SD card: an image on the computer that runs the emulator (WSL or the Pi)
+    sd_box = ttk.Frame(body)
+    sd_box.grid(row=3, column=0, sticky="ew", pady=(18, 0))
+    sd_box.columnconfigure(0, weight=1)
+    ttk.Label(sd_box, text="SD card", style="Head.TLabel").grid(row=0, column=0, sticky="w")
+    ttk.Checkbutton(sd_box, text="Insert a card (with a .dat)",
+                    variable=fields["sd"]).grid(row=1, column=0, sticky="w", pady=(4, 0))
+    sd_path = field(sd_box, fields["sd_path"], "default: sd.img beside the saved settings")
+    sd_path.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+    ttk.Label(sd_box, text="Image path on the emulator's computer (WSL or the Pi). "
+                           "A missing file is made as a blank 4 GB card.",
+              style="Hint.TLabel", wraplength=int(350 * k)).grid(row=3, column=0, sticky="w",
+                                                                pady=(4, 0))
+
     # where the emulator runs
-    ttk.Label(body, text="Emulator", style="Head.TLabel").grid(row=3, column=0, sticky="w",
+    ttk.Label(body, text="Emulator", style="Head.TLabel").grid(row=4, column=0, sticky="w",
                                                               pady=(18, 0))
     cards_row = ttk.Frame(body)
-    cards_row.grid(row=4, column=0, sticky="ew", pady=(6, 0))
+    cards_row.grid(row=5, column=0, sticky="ew", pady=(6, 0))
     cards_row.columnconfigure((0, 1), weight=1, uniform="card")
     cards = {}
     for col, (value, title, detail) in enumerate((
@@ -782,7 +798,7 @@ def window(session, scale):
             d.configure(bg=bg, fg=UI["muted"])
 
     remote_box = ttk.Frame(body)
-    remote_box.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+    remote_box.grid(row=6, column=0, sticky="ew", pady=(10, 0))
     remote_box.columnconfigure(0, weight=2, uniform="host")
     remote_box.columnconfigure(1, weight=1, uniform="host")
     for col, (title, key_, hint) in enumerate((("Host", "host", "raspberrypi.local"),
@@ -797,9 +813,9 @@ def window(session, scale):
         row=3, column=0, columnspan=2, sticky="ew")
 
     # state and actions
-    tk.Frame(body, height=1, bg=UI["rule"]).grid(row=6, column=0, sticky="ew", pady=(18, 12))
+    tk.Frame(body, height=1, bg=UI["rule"]).grid(row=7, column=0, sticky="ew", pady=(18, 12))
     status_row = ttk.Frame(body)
-    status_row.grid(row=7, column=0, sticky="ew")
+    status_row.grid(row=8, column=0, sticky="ew")
     status_row.columnconfigure(1, weight=1)
     d = int(10 * k)
     status_dot = tk.Canvas(status_row, width=d, height=d, bg=UI["window"],
@@ -860,7 +876,7 @@ def window(session, scale):
             write_png(path, *state["frame"])
 
     actions = ttk.Frame(body)
-    actions.grid(row=8, column=0, sticky="ew", pady=(12, 0))
+    actions.grid(row=9, column=0, sticky="ew", pady=(12, 0))
     actions.columnconfigure(0, weight=2, uniform="act")
     actions.columnconfigure((1, 2), weight=1, uniform="act")
     start_button = ttk.Button(actions, text="▶  Start", style="Accent.TButton",
@@ -874,13 +890,13 @@ def window(session, scale):
     shot_button.grid(row=0, column=2, sticky="ew", padx=(8, 0))
     ttk.Label(body, text="Settings are saved as you type and used at the next start. "
                          "Changes take effect on Restart.",
-              style="Hint.TLabel", wraplength=int(350 * k)).grid(row=9, column=0, sticky="w",
+              style="Hint.TLabel", wraplength=int(350 * k)).grid(row=10, column=0, sticky="w",
                                                         pady=(10, 0))
 
     # serial log (SCIF0/SCIF1), folded away by default
-    tk.Frame(body, height=1, bg=UI["rule"]).grid(row=10, column=0, sticky="ew", pady=(14, 6))
+    tk.Frame(body, height=1, bg=UI["rule"]).grid(row=11, column=0, sticky="ew", pady=(14, 6))
     log_head = ttk.Frame(body)
-    log_head.grid(row=11, column=0, sticky="ew")
+    log_head.grid(row=12, column=0, sticky="ew")
     log_head.columnconfigure(1, weight=1)
     log_toggle = ttk.Button(log_head, style="Fold.TButton",
                             command=lambda: fields["log_open"].set(not fields["log_open"].get()))
@@ -888,7 +904,7 @@ def window(session, scale):
     ttk.Label(log_head, text="SCIF0 / SCIF1", style="Hint.TLabel").grid(row=0, column=1,
                                                                        sticky="w", padx=(6, 0))
     log_box = tk.Frame(body, bg=UI["log_bg"])
-    log_box.grid(row=12, column=0, sticky="ew", pady=(6, 0))
+    log_box.grid(row=13, column=0, sticky="ew", pady=(6, 0))
     log_box.columnconfigure(0, weight=1)
     log_text = tk.Text(log_box, height=14, width=1, wrap="char", bd=0, padx=8, pady=6,
                        bg=UI["log_bg"], fg=UI["log_fg"], insertbackground=UI["log_fg"],
@@ -966,6 +982,7 @@ def window(session, scale):
             log_box.grid_remove()
             log_clear.grid_remove()
             log_toggle.configure(text="▸  Serial log")
+        sd_path.state(["!disabled"] if fields["sd"].get() else ["disabled"])
         paint_cards()
         state["status"] = None
         session.update_config({k: v.get() for k, v in fields.items()})
@@ -1414,6 +1431,9 @@ class Session:
         options = ["--vnc", str(a.display)]
         if self.config.get("subcpu") and self.name.lower().endswith(".bin"):
             options += ["--subcpu", self.icom_firmware]   # Icom's sub-CPU beside your firmware
+        if self.config.get("sd", True) and self.name.lower().endswith(".dat"):
+            sd = self.config.get("sd_path", "").strip().strip('"')
+            options += ["--sd"] + ([sd] if sd else [])
         command = ["python3", "ic705_emu.py", firmware] + options
         self.status = f"starting {self.name} ..."
         if not self.remote:                     # this computer: WSL on Windows
