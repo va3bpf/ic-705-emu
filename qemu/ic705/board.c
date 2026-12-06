@@ -185,8 +185,10 @@ void ic705_create_rspi(DeviceState *gic)
         sysbus_connect_irq(SYS_BUS_DEVICE(rspi), 0, gic_in(gic, 271 + 3 * ch));  /* SPRI */
         sysbus_connect_irq(SYS_BUS_DEVICE(rspi), 1, gic_in(gic, 272 + 3 * ch));  /* SPTI */
     }
-    /* DV DSP on RSPI0, Wi-Fi on RSPI1, main DSP on RSPI3, DSP/FPGA flash on RSPI4 */
+    /* DV DSP on RSPI0, Wi-Fi on RSPI1, Wi-Fi flash on RSPI2, main DSP on RSPI3,
+     * DSP/FPGA flash on RSPI4 */
     ic705_spi_flash_attach(4, getenv("RZA1H_RSPI4_FLASH"));
+    ic705_wlan_flash_attach(2, getenv("RZA1H_RSPI2_FLASH"));
     ic705_dv_dsp_attach(0);
     ic705_wlan_attach(1);
     ic705_dsp_attach(3);

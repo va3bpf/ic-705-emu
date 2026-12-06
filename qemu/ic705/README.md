@@ -14,7 +14,7 @@ peripherals and the RZ/A1H blocks it rewrote. The machine in `qemu/machine/`
 | `gnss.c` | GNSS receiver: acknowledges `@` commands | board | SCIF2 |
 | `charger.c` | TI BQ25713 battery charger (register file) | board | RIIC1, 0x6B |
 | `eeprom.c` | 24M02 settings EEPROM, saved to `RZA1H_IC705_EEPROM` | board | RIIC0, 0x50..0x53; bit-banged reads on P1_0/P1_1 |
-| `spi_flash.c` | ISSI IS25LP128 16 MiB SPI NOR, DSP/FPGA image (`RZA1H_RSPI4_FLASH`) | board | RSPI4 |
+| `spi_flash.c` | SPI NOR flash: DSP/FPGA image on an ISSI IS25LP016D 2 MiB (`RZA1H_RSPI4_FLASH`); the Wi-Fi module's 4 MiB Macronix flash (`RZA1H_RSPI2_FLASH`) | board | RSPI4, RSPI2 |
 | `dsp.c` | main DSP (ADSP-21478) stand-in: boot acknowledge, version answers | board | RSPI3; FLAG2 = P7_6, ready = P7_7 |
 | `dv_dsp.c` | DV DSP (C5517) stand-in: version packet | board | RSPI0; GPIO15 = P3_8 |
 | `wlan.c` | TI SimpleLink Wi-Fi NWP: init, version, stop | board | RSPI1; P2_0/1/4 power, P2_5 IRQ |

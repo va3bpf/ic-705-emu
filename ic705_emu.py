@@ -146,6 +146,8 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None,
         RZA1H_ADC_VALS="0x300,0x300,0x300,0x300,0x3ff,0x3ff,0x3ff,0x391",
         RZA1H_SUBCPU_FW=str(images / IMAGES[1]),
         RZA1H_RSPI4_FLASH=str(images / IMAGES[2]),
+        # the Wi-Fi module's serial flash on RSPI2: the package's Wi-Fi image as contents
+        RZA1H_RSPI2_FLASH=str(images / "wlan.image.bin"),
         RZA1H_IC705_EEPROM=str(images / "eeprom.bin"),
     )
     with tempfile.TemporaryDirectory(prefix="ic705-") as runtime:

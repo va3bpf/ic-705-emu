@@ -50,8 +50,9 @@ void rza1h_rspi_attach(int channel, const IC705SpiSlave *slave);
 void rza1h_rspi_dma_rx(int ch, bool on);
 
 /* SPI devices of the IC-705 board */
-void ic705_spi_flash_attach(int channel, const char *file);   /* spi_flash.c */
-const uint8_t *ic705_spi_flash_data(void);                    /* NULL if absent */
+void ic705_spi_flash_attach(int channel, const char *file);   /* spi_flash.c, DSP flash */
+void ic705_wlan_flash_attach(int channel, const char *file);  /* spi_flash.c, Wi-Fi flash */
+const uint8_t *ic705_spi_flash_data(void);                    /* DSP flash; NULL if absent */
 void ic705_dsp_attach(int channel);                           /* dsp.c */
 void ic705_dv_dsp_attach(int channel);                        /* dv_dsp.c */
 void ic705_wlan_attach(int channel);                          /* wlan.c */
