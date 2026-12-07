@@ -11,9 +11,10 @@
  * For CMD18 the SEC bit in SD_STOP and SD_SECCNT make the controller stop
  * the card itself (auto CMD12) after the last block.
  *
- * On a real radio the SDHI0 module clock (STBCR12) and its pin functions
- * would also have to be set up; the emulator models neither, so this file
- * does not touch them.
+ * What is outside the controller, sd_board_on() sets up: the slot's power
+ * (P11_3), SDHI0's module clocks (STBCR12) and its pins (P11_4 to P11_11,
+ * alternative mode 2), as the stock firmware leaves them. At reset all three
+ * are off. The emulator models the first two (qemu/machine/sdhi.c).
  */
 #include "sdboot.h"
 
@@ -54,6 +55,11 @@
 
 static int started, sdhc;
 static uint32_t rca;
+static uint32_t polls;          /* see expired() */
+
+/* Every wait loop also counts its polls, so it ends even if ticks() stood
+ * still. A poll is a register read, well over 50 ns: the limit is seconds. */
+#define POLL_LIMIT 100000000u
 
 static void start(void)
 {
@@ -69,20 +75,83 @@ static void start(void)
     started = 1;
 }
 
+/* Leave SDHI0 as reset left it, for whatever runs next (the stock firmware's
+ * own SD driver sets it up from scratch). */
+void sd_stop(void)
+{
+    if (!started)
+        return;
+    SD_CLK_CTRL = 0;                    /* clock off */
+    SOFT_RST = 0;                       /* controller held in reset */
+    started = 0;
+}
+
+/* Port 11 (service manual MAIN UNIT 6/8): P11_3 SDPWS, high = slot power on;
+ * P11_4..P11_11 SD_CD, SD_WP, D1, D0, CLK, CMD, D3, D2 */
+#define P11         REG16(0xFCFE302C)
+#define PM11        REG16(0xFCFE332C)
+#define PMC11       REG16(0xFCFE342C)
+#define PFC11       REG16(0xFCFE352C)
+#define PFCE11      REG16(0xFCFE362C)
+#define PFCAE11     REG16(0xFCFE3A2C)
+#define PIBC11      REG16(0xFCFE702C)
+#define PBDC11      REG16(0xFCFE712C)
+#define PIPC11      REG16(0xFCFE722C)
+#define SDPWS       (1u << 3)
+#define SD_PINS     0x0FF0u             /* P11_4..P11_11 */
+#define SD_BIDIR    0x0EC0u             /* D0..D3, CMD */
+#define STBCR12     REG8(0xFCFE0444)
+#define STBCR12_SDHI0 0x0Cu             /* MSTP123, MSTP122 */
+
+static int expired(uint32_t t0, uint32_t ms);
+
+void sd_board_on(void)
+{
+    uint32_t t0;
+
+    if (!(P11 & SDPWS) || PM11 & SDPWS) {
+        P11 |= SDPWS;                   /* latch high first, then drive */
+        PM11 &= ~SDPWS;
+        for (t0 = ticks(); !expired(t0, 20);)
+            ;                           /* the slot's 3.3 V comes up */
+    }
+    STBCR12 &= ~STBCR12_SDHI0;
+    (void)STBCR12;                      /* in effect before the next access */
+
+    /* the stock firmware's order: pins to GPIO input, then the function */
+    PIBC11 &= ~SD_PINS;
+    PBDC11 &= ~SD_PINS;
+    PM11 |= SD_PINS;
+    PMC11 &= ~SD_PINS;
+    PIPC11 &= ~SD_PINS;
+    PBDC11 |= SD_BIDIR;
+    PFC11 |= SD_PINS;                   /* mode 2: PFC 1, PFCE 0, PFCAE 0 */
+    PFCE11 &= ~SD_PINS;
+    PFCAE11 &= ~SD_PINS;
+    PIPC11 |= SD_PINS;
+    PMC11 |= SD_PINS;
+}
+
+static int expired(uint32_t t0, uint32_t ms)
+{
+    return ticks() - t0 > ms * TICKS_PER_MS || ++polls > POLL_LIMIT;
+}
+
+/* The card-detect bit may lag the controller's reset release: give it 50 ms. */
 int sd_card_present(void)
 {
+    uint32_t t0;
+
     start();
-    return !!(SD_INFO1 & INFO1_CARD_IN);
+    for (t0 = ticks(); !(SD_INFO1 & INFO1_CARD_IN);)
+        if (expired(t0, 50))
+            return 0;
+    return 1;
 }
 
 int sd_is_sdhc(void)
 {
     return sdhc;
-}
-
-static int expired(uint32_t t0, uint32_t ms)
-{
-    return ticks() - t0 > ms * TICKS_PER_MS;
 }
 
 /* Wait for @bit in SD_INFO1 (@info2 = 0) or SD_INFO2, then clear it. */
@@ -164,6 +233,7 @@ int sd_init(void)
     uint32_t t0, ocr = 0;
     int v2, r;
 
+    polls = 0;
     if (!sd_card_present())
         return E_NOCARD;
     sdhc = 0;

@@ -1,0 +1,8 @@
+*.elf
+*.bin
+*.BIN
+*.dat
+*.img
+*.png
+!screen.png
+*.su

@@ -8,7 +8,8 @@
 #include "sdboot.h"
 
 static uint8_t sec[512] __attribute__((aligned(4)));
-static uint32_t cached = 0xFFFFFFFFu;
+static uint32_t cached;                 /* sector in sec[] when cache_valid */
+static int cache_valid;                 /* zero-initialised: also runs from flash (sdhook) */
 
 static struct {
     uint32_t fat_lba;           /* first FAT */
@@ -35,10 +36,11 @@ static int read_sector(uint32_t lba)
 {
     int r;
 
-    if (lba == cached)
+    if (cache_valid && lba == cached)
         return 0;
     r = sd_read(lba, 1, sec);
-    cached = r ? 0xFFFFFFFFu : lba;
+    cached = lba;
+    cache_valid = !r;
     return r;
 }
 
@@ -55,6 +57,7 @@ int fat_mount(void)
     uint32_t part = 0, reserved, fats, entries, total, fat_size;
     int r;
 
+    cache_valid = 0;                    /* a new card may be in the slot */
     if ((r = read_sector(0)))
         return r;
     if (le16(sec + 510) != 0xAA55)
@@ -114,14 +117,19 @@ static uint32_t cluster_lba(uint32_t c)
     return v.data_lba + (c - 2) * v.spc;
 }
 
-/* Call @fn for each file and directory in the root directory until it
- * returns non-zero. @fn must not read sectors: @e points into sec[]. */
-static int walk(int (*fn)(const uint8_t *e, void *ctx), void *ctx)
+/* Call @fn for each file and directory in a directory until it returns
+ * non-zero: @dir is the directory's first cluster, or 0 for the root.
+ * @fn must not read sectors: @e points into sec[]. */
+static int walk(uint32_t dir, int (*fn)(const uint8_t *e, void *ctx), void *ctx)
 {
-    uint32_t cluster = v.root_cluster, lba = v.root_lba, left = v.root_sectors;
+    uint32_t cluster = dir ? dir : v.root_cluster;
+    uint32_t lba = v.root_lba, left = dir ? 0 : v.root_sectors;
+    uint32_t sectors = 0;
     int r;
 
     for (;;) {
+        if (++sectors > 4096)
+            return 0;                   /* 2 MiB, more than a directory can hold: a loop */
         if (!left) {                    /* FAT32: on to the next cluster */
             if (cluster < 2)
                 return 0;
@@ -148,6 +156,7 @@ static int walk(int (*fn)(const uint8_t *e, void *ctx), void *ctx)
 
 struct find {
     char name[11];
+    int want_dir;
     uint32_t cluster, size;
 };
 
@@ -158,8 +167,8 @@ static int match(const uint8_t *e, void *ctx)
     for (int i = 0; i < 11; i++)
         if (e[i] != (uint8_t)f->name[i])
             return 0;
-    if (e[11] & 0x10)
-        return 0;                       /* a directory of that name */
+    if (!(e[11] & 0x10) != !f->want_dir)
+        return 0;                       /* a file where a directory is wanted, or the reverse */
     f->cluster = le16(e + 26) | (v.fat32 ? le16(e + 20) << 16 : 0);
     f->size = le32(e + 28);
     return 1;
@@ -167,8 +176,15 @@ static int match(const uint8_t *e, void *ctx)
 
 int fat_find(const char *name, uint32_t *cluster, uint32_t *size)
 {
+    return fat_find_in(0, name, 0, cluster, size);
+}
+
+int fat_find_in(uint32_t dir, const char *name, int want_dir, uint32_t *cluster, uint32_t *size)
+{
     struct find f;
     int i = 0, r;
+
+    f.want_dir = want_dir;
 
     memset(f.name, ' ', 11);
     for (; *name && *name != '.' && i < 8; name++)
@@ -176,7 +192,7 @@ int fat_find(const char *name, uint32_t *cluster, uint32_t *size)
     if (*name == '.')
         for (name++, i = 8; *name && i < 11; name++)
             f.name[i++] = *name >= 'a' && *name <= 'z' ? *name - 32 : *name;
-    r = walk(match, &f);
+    r = walk(dir, match, &f);
     if (r < 0)
         return r;
     if (!r)
@@ -210,7 +226,7 @@ void fat_list(void)
 {
     int shown = 0;
 
-    walk(show, &shown);
+    walk(0, show, &shown);
 }
 
 int fat_load(uint32_t cluster, uint32_t size, uint8_t *dest, uint32_t room)

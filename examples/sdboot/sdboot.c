@@ -65,6 +65,7 @@ int main(void)
     OSTM0_CTL = 0x02;                   /* free running, no interrupt */
     OSTM0_TS = 1;
     console_init();
+    sd_board_on();
 
     say_colour(C_HEAD);
     say("IC-705 SD loader\n\n");
