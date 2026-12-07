@@ -14,7 +14,7 @@ arm-none-eabi-gcc $CFLAGS -T link.ld start.S sdboot.c sd.c fat.c console.c lib.c
     -o sdboot.elf
 arm-none-eabi-objcopy -O binary sdboot.elf sdboot.bin
 
-arm-none-eabi-gcc $CFLAGS -T app/link.ld app/start.S app/app.c -lgcc -o app/app.elf
+arm-none-eabi-gcc $CFLAGS -T app/link.ld app/start.S app/app.c app/lcd.c -lgcc -o app/app.elf
 arm-none-eabi-objcopy -O binary app/app.elf app/app.bin
 
 python3 sdcard.py card.img app/app.bin=BOOT.BIN

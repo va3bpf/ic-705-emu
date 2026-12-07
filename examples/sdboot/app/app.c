@@ -6,22 +6,20 @@
  *   - timing: the CPU's own cycle counter. Peripheral timers such as OSTM0
  *     have their module clocks stopped after reset, and nothing here starts
  *     them;
- *   - the POWER LED (PWRDS, P10_3) blinks once a second while it runs: on a
- *     real radio this is the sign that the program came from the card, since
- *     the screen is not set up (see below);
- *   - POWER held for 1 s switches off as the stock firmware does: LED off,
- *     PWRS low, the CPU into deep standby with only POWER to wake it. The next
- *     press starts the radio again through the hook: a short press runs this
- *     program again, holding POWER starts the stock firmware.
+ *   - the LCD, set up as the stock firmware does it (lcd.c): supply rails,
+ *     VDC5, pins, backlight through the sub-CPU. It shows the program's
+ *     uptime;
+ *   - the POWER LED (PWRDS, P10_3) blinks once a second while it runs;
+ *   - POWER held for 1 s switches off as the stock firmware does: LCD closed,
+ *     LED off, PWRS low, the CPU into deep standby with only POWER to wake
+ *     it. The next press starts the radio again through the hook: a short
+ *     press runs this program again, holding POWER starts the stock firmware.
  *
- * It also draws a screen into a frame buffer at 0x20800000 and points VDC5
- * graphics plane 0 at it. The emulator shows that plane as it is. A real
- * radio does not: its LCD also needs the supply rails (PWRS), the VDC5 pixel
- * clock, timings and pins, and the backlight, which the sub-CPU drives. None
- * of that is done here. There is no serial output either: SCIF0's clock is
- * off too, and waiting for it would hang. */
+ * There is no serial output: SCIF0's clock is off, and waiting for it would
+ * hang. */
 #include <stdint.h>
 #include "font.h"                       /* examples/power/font.h */
+#include "lcd.h"
 
 #define REG8(a)  (*(volatile uint8_t *)(a))
 #define REG16(a) (*(volatile uint16_t *)(a))
@@ -30,7 +28,6 @@
 #define LCD_W 480
 #define LCD_H 272
 #define FB ((volatile uint16_t *)0x20800000)
-#define GR0(off) REG32(0xFCFF7600u + (off))
 #define RGB(r, g, b) (uint16_t)(((r) >> 3) << 11 | ((g) >> 2) << 5 | (b) >> 3)
 
 /* The cycle counter counts every 64 CPU cycles (PMCR.D). The CPU runs at
@@ -59,11 +56,10 @@
 #define PWRDS    (1u << 3)              /* P10_3: POWER LED, high = on */
 #define SDPWS    (1u << 3)              /* P11_3: SD slot power */
 
-#define BG     RGB(40, 16, 56)
-#define PANEL  RGB(72, 32, 104)
-#define YELLOW RGB(255, 220, 0)
-#define WHITE  RGB(230, 230, 230)
-#define GREY   RGB(190, 170, 210)
+#define BG     RGB(16, 20, 28)
+#define WHITE  RGB(235, 235, 235)
+#define GREY   RGB(150, 160, 175)
+#define ACCENT RGB(255, 200, 60)
 
 static void pmu_start(void)
 {
@@ -76,7 +72,7 @@ static void pmu_start(void)
     __asm__ volatile("isb");
 }
 
-static uint32_t ticks(void)
+uint32_t lcd_ticks(void)
 {
     uint32_t v;
 
@@ -105,16 +101,7 @@ static void fill(int x, int y, int w, int h, uint16_t c)
             FB[j * LCD_W + i] = c;
 }
 
-static int len(const char *s)
-{
-    int n = 0;
-
-    while (s[n])
-        n++;
-    return n;
-}
-
-static void text(const char *s, int x, int y, int scale, uint16_t fg, uint16_t bg)
+static void text(const char *s, int x, int y, int scale, uint16_t fg)
 {
     for (; *s; s++, x += 8 * scale) {
         const unsigned char *g = font8x16[(*s >= 32 && *s < 127 ? *s : '?') - 32];
@@ -122,58 +109,33 @@ static void text(const char *s, int x, int y, int scale, uint16_t fg, uint16_t b
         for (int row = 0; row < 16; row++)
             for (int col = 0; col < 8; col++)
                 fill(x + col * scale, y + row * scale, scale, scale,
-                     g[row] >> (7 - col) & 1 ? fg : bg);
+                     g[row] >> (7 - col) & 1 ? fg : BG);
     }
 }
 
-static void centered(const char *s, int y, int scale, uint16_t fg)
+/* "Uptime:  hh:mm:ss" */
+static void uptime(uint32_t secs)
 {
-    text(s, (LCD_W - len(s) * 8 * scale) / 2, y, scale, fg, PANEL);
+    char s[] = "Uptime:  00:00:00";
+    uint32_t h = secs / 3600 % 100, m = secs / 60 % 60, sec = secs % 60;
+
+    s[9] = '0' + h / 10;
+    s[10] = '0' + h % 10;
+    s[12] = '0' + m / 10;
+    s[13] = '0' + m % 10;
+    s[15] = '0' + sec / 10;
+    s[16] = '0' + sec % 10;
+    text(s, 32, 140, 2, ACCENT);
 }
 
-/* "%u s" without a C library */
-static void seconds(uint32_t v, char *out)
+static void screen(void)
 {
-    char tmp[12];
-    int n = 0;
-
-    do
-        tmp[n++] = '0' + v % 10;
-    while (v /= 10);
-    while (n)
-        *out++ = tmp[--n];
-    *out++ = ' ';
-    *out++ = 's';
-    *out = 0;
-}
-
-static void hex(uint32_t v, char *out)
-{
-    *out++ = '0';
-    *out++ = 'x';
-    for (int i = 28; i >= 0; i -= 4)
-        *out++ = "0123456789ABCDEF"[v >> i & 15];
-    *out = 0;
-}
-
-static void show(void)
-{
-    GR0(0x0c) = (uint32_t)FB;                   /* FLM2: frame buffer */
-    GR0(0x10) = (LCD_W * 2) << 16;              /* FLM3: line stride */
-    GR0(0x18) = (LCD_H - 1) << 16;              /* FLM5: lines - 1 */
-    GR0(0x1c) = 0u << 28 | (LCD_W - 1) << 16;   /* FLM6: RGB565, width - 1 */
-    GR0(0x24) = 0;
-    GR0(0x28) = 0;
-    GR0(0x20) = 2;                              /* AB1: show this plane */
-    GR0(0x04) = 1;                              /* FLM_RD: read the buffer */
-    GR0(0x00) = 0x111;                          /* update at the next vsync */
-}
-
-static void hide(void)
-{
-    GR0(0x04) = 0;
-    GR0(0x20) = 0;
-    GR0(0x00) = 0x111;
+    fill(0, 0, LCD_W, LCD_H, BG);
+    text("IC-705  SD-card program", 32, 30, 2, WHITE);
+    fill(32, 70, LCD_W - 64, 2, GREY);
+    text("Running from \\IC-705\\BOOT.BIN", 32, 96, 1, GREY);
+    uptime(0);
+    text("POWER: hold 1 s to switch off", 32, 220, 1, GREY);
 }
 
 /* Off as the stock firmware does it. Only POWER wakes the CPU again, through
@@ -181,11 +143,11 @@ static void hide(void)
 static void __attribute__((noreturn)) switch_off(void)
 {
     led(0);
-    fill(20, 20, LCD_W - 40, LCD_H - 40, PANEL);
-    centered("Switching off", (LCD_H - 32) / 2, 2, WHITE);
+    fill(0, 0, LCD_W, LCD_H, BG);
+    text("Switching off", (LCD_W - 13 * 16) / 2, (LCD_H - 32) / 2, 2, WHITE);
     while (power_down())                /* let go first, or that press wakes us */
         ;
-    hide();
+    lcd_off();
     P11 &= ~SDPWS;                      /* SD slot power off */
     P7 &= ~PWRS;                        /* the radio's other rails off */
     /* as the stock firmware (main image 0x20078278) */
@@ -206,7 +168,6 @@ static void __attribute__((noreturn)) switch_off(void)
 
 int main(void)
 {
-    char line[48], num[12];
     uint32_t mark, blink, held_since = 0, secs = 0;
     int held = 0, lit = 1;
 
@@ -214,40 +175,31 @@ int main(void)
     PIBC8 |= PWRK;                      /* the POWER key's input buffer */
     led(1);
 
-    fill(0, 0, LCD_W, LCD_H, BG);
-    fill(20, 20, LCD_W - 40, LCD_H - 40, PANEL);
-    centered("Loaded from", 40, 2, GREY);
-    centered("the SD card", 76, 3, YELLOW);
+    screen();
+    lcd_on((const void *)FB);
+    {
+        /* "Sub-CPU link: 7/7 frames acknowledged": readable with a torch if
+         * the backlight stays off */
+        const struct lcd_link_stats *st = lcd_link_stats();
+        char s[] = "Sub-CPU link: 00/00 frames acknowledged";
 
-    hex((uint32_t)main, num);
-    {                                   /* "main() is at 0x201000xx" */
-        const char *prefix = "main() is at ";
-        int i = 0;
-
-        for (; prefix[i]; i++)
-            line[i] = prefix[i];
-        for (int j = 0; num[j]; j++)
-            line[i++] = num[j];
-        line[i] = 0;
+        s[14] = '0' + st->acked / 10 % 10;
+        s[15] = '0' + st->acked % 10;
+        s[17] = '0' + st->sent / 10 % 10;
+        s[18] = '0' + st->sent % 10;
+        text(s, 32, 190, 1, GREY);
     }
-    centered(line, 140, 1, WHITE);
-    centered("Hold POWER 1 s to switch off", 236, 1, GREY);
-    seconds(0, num);
-    centered(num, 180, 2, YELLOW);
-    show();
 
     while (power_down())                /* still held from the press that woke us */
         ;
 
-    mark = blink = ticks();
+    mark = blink = lcd_ticks();
     for (;;) {
-        uint32_t now = ticks();
+        uint32_t now = lcd_ticks();
 
         if (now - mark >= TICKS_PER_SEC) {
             mark += TICKS_PER_SEC;
-            seconds(++secs, num);
-            fill(140, 180, 200, 32, PANEL);
-            centered(num, 180, 2, YELLOW);
+            uptime(++secs);
         }
         if (power_down()) {
             if (!held) {
