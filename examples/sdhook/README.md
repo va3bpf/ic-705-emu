@@ -158,17 +158,15 @@ charges at 256 ns per access; on the chip it is probably less. The example
 
 ## The example program
 
-`examples/sdboot/app` (`BOOT.BIN`) uses only the CPU's cycle counter, the
-POWER LED and the POWER key:
+`examples/sdboot/app` (`BOOT.BIN`) uses the CPU's cycle counter, the LCD,
+the POWER LED and the POWER key:
 
-- the POWER LED blinks once a second while it runs. On a radio this is the
-  sign that it came from the card: the screen stays dark (see above);
-- holding POWER for 1 s switches off as the stock firmware does: LED off,
-  PWRS low, slot power off, deep standby with POWER as the only wake-up. The
-  next switch-on goes through the hook again.
-
-It also draws a screen for VDC5 graphics plane 0. On a radio, and in the
-emulator, that stays dark: VDC50's clock is off and PWRS is low.
+- it brings the LCD up as the stock firmware does (`app/lcd.c`), and shows
+  its uptime and how many frames the sub-CPU acknowledged;
+- the POWER LED blinks once a second while it runs;
+- holding POWER for 1 s switches off as the stock firmware does: backlight
+  and LCD off, LED off, PWRS low, slot power off, deep standby with POWER as
+  the only wake-up. The next switch-on goes through the hook again.
 
 ## Tested in the emulator
 
@@ -180,7 +178,8 @@ which did none of this, never found the card.
 It also models what the chip leaves at reset and at a deep-standby
 wake-up, which is a reset too: STBCR3 to STBCR12 stop every module except
 SPIBSC0. OSTM0/1, SCIF0..7, VDC50 and SDHI0 then read 0 and ignore writes.
-The LCD shows a picture only with VDC50 clocked and PWRS high. SDHI0 takes
+The LCD shows a picture only when it is set up as on the radio
+(`RZA1H_DEBUG=vdc5` says what is missing). SDHI0 takes
 the bus time of the programmed SD_CLK and bus width for each command and
 block. The stock firmware clears exactly the STBCR bits of the modules it
 uses (OSTM0/1, SCIF2/3, RIIC0/1, VDC50, SDHI0) and runs as before.
@@ -225,9 +224,23 @@ The full path through the updater, with this version:
 
 ## On a real radio
 
+![The example program running from the SD card on an IC-705](../../docs/images/sdhook-real-radio.jpg)
+
 Installed on an IC-705 (E, 1.40) with `705SDB4D.dat`, the program on the
-card runs, and switches off and on again with POWER. Three things the
-emulator did not show at first, all now modelled there too:
+card runs, shows its screen, and switches off and on again with POWER.
+
+Two things the LCD needed, found only on the radio:
+
+- The display unit has its own supply switch, LCD_PWS on P8_15 (service
+  manual p80, J71 pin 26), besides LCD_ON on P6_7. Without it the screen
+  stays dark. The emulator now checks it.
+- The backlight is a TPS61160 on the display unit, dimmed by the sub-CPU's
+  PWM (BKLV). The sub-CPU starts that PWM only after the stock power-on
+  frames, and SCIF3's TEND reads 1 until software clears it. A wait for TEND
+  that did not clear it first ended at once, and no byte went out. The
+  emulator's SCIF still reads TEND 0 while sending.
+
+Three things the emulator did not show at first, all now modelled there too:
 
 - Icom's loader, on a POWER switch-on, turns on P8_7's input buffer (PIBC8)
   and waits for the key to be let go. It makes P10_3 an output (LED on) only
