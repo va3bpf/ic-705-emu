@@ -39,6 +39,7 @@ static struct {
     bool p1_input[2];
     bool sdpws_latch, sdpws_output;     /* P11_3 */
     bool pwrs_latch, pwrs_output;       /* P7_15 */
+    STM32L0State *sub;                  /* NULL without sub-CPU firmware */
 } board = { .p1_input = { true, true } };
 
 static qemu_irq gic_in(DeviceState *gic, int id)
@@ -74,10 +75,43 @@ static void sd_cd_pin(void)
     ic705_set_pin(11, 4, sd_slot_powered() && !rza1h_sdhi_inserted());
 }
 
-/* vdc5.c: the LCD has power while P7_15 (PWRS) drives high. */
-static bool lcd_powered(void)
+/* vdc5.c: why the LCD shows nothing, or NULL when it shows a picture. As on
+ * the radio: the supply rails (P7_15, PWRS), the 20 RGB and control pins in
+ * their LCD functions (P6_8..15 function 6; P10_8..15 and P11_12..15
+ * function 5), the panel enabled (P6_7, LCD_ON: J71 pin 6, DISP) and the backlight lit by the
+ * sub-CPU (its PWM duty above 0). Without the sub-CPU model nothing drives
+ * the backlight, so that check is left out. */
+static const char *lcd_dark_reason(void)
 {
-    return board.pwrs_output && board.pwrs_latch;
+    static const struct { int port, first, n, func; } pins[] = {
+        { 6, 8, 8, 6 }, { 10, 8, 8, 5 }, { 11, 12, 4, 5 },
+    };
+    static char why[64];
+
+    if (!(board.pwrs_output && board.pwrs_latch)) {
+        return "PWRS (P7_15) not driving high";
+    }
+    if (rza1h_gpio_output_level(8, 15) != 1) {
+        return "display unit supply off (LCD_PWS, P8_15 not driving high)";
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(pins); i++) {
+        for (int b = pins[i].first; b < pins[i].first + pins[i].n; b++) {
+            int f = rza1h_gpio_pin_function(pins[i].port, b);
+
+            if (f != pins[i].func) {
+                snprintf(why, sizeof(why), "P%d_%d in function %d, not %d",
+                         pins[i].port, b, f, pins[i].func);
+                return why;
+            }
+        }
+    }
+    if (rza1h_gpio_output_level(6, 7) != 1) {
+        return "panel not enabled (P6_7 not driving high)";
+    }
+    if (board.sub && stm32l0_backlight(board.sub) == 0) {
+        return "backlight off (sub-CPU TIM2 CCR1 0)";
+    }
+    return NULL;
 }
 
 static void sd_cd_changed(bool inserted)
@@ -97,6 +131,29 @@ static void eeprom_pins_changed(void)
     ic705_set_pin(1, 1, sda && eeprom_sda);
 }
 
+/* The link's request lines to the sub-CPU (SCTRG P7_11, SCTXD P5_3) follow
+ * the RZ only while it drives them as port-mode outputs; otherwise (inputs
+ * after a reset, or SCIF3's TxD between frames) they idle high. */
+static void link_line(int port, int bit)
+{
+    static int last[2] = { 1, 1 };
+    int i = port == 7 ? 0 : 1;
+    int level = rza1h_gpio_output_level(port, bit);
+
+    if (level < 0) {
+        level = 1;
+    }
+    if (level != last[i]) {
+        last[i] = level;
+        ic705_subcpu_link_pin(port, bit, level);
+    }
+}
+
+static bool is_link_line(int port, int bit)
+{
+    return (port == 7 && bit == 11) || (port == 5 && bit == 3);
+}
+
 static void output_changed(int port, int bit, int level)
 {
     if (port == 7 && bit == 15) {
@@ -112,8 +169,8 @@ static void output_changed(int port, int bit, int level)
     } else if (port == 11 && bit == 3) {
         board.sdpws_latch = level;
         sd_cd_pin();
-    } else {
-        ic705_subcpu_link_pin(port, bit, level);
+    } else if (is_link_line(port, bit)) {
+        link_line(port, bit);
     }
 }
 
@@ -127,6 +184,8 @@ static void direction_changed(int port, int bit, int input)
         sd_cd_pin();
     } else if (port == 7 && bit == 15) {
         board.pwrs_output = !input;
+    } else if (is_link_line(port, bit)) {
+        link_line(port, bit);
     }
 }
 
@@ -172,7 +231,7 @@ void ic705_board_init(MachineState *machine, ARMCPU *cpu, DeviceState *gic,
     rza1h_gpio_pin_hook = ic705_power_pin;
     rza1h_sdhi_slot_powered = sd_slot_powered;
     rza1h_sdhi_cd_hook = sd_cd_changed;
-    rza1h_vdc5_panel_powered = lcd_powered;
+    rza1h_vdc5_panel_dark = lcd_dark_reason;
     ic705_power_init(cpu);
     ic705_touch_init(OBJECT(machine));
     ic705_panel_input_init(gpio);
@@ -185,7 +244,8 @@ void ic705_board_init(MachineState *machine, ARMCPU *cpu, DeviceState *gic,
         object_property_add_child(OBJECT(machine), "subcpu", OBJECT(sub));
         qdev_prop_set_string(sub, "firmware", subcpu_fw);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(sub), &error_fatal);
-        ic705_subcpu_link_init(STM32L0(sub), scif3);
+        board.sub = STM32L0(sub);
+        ic705_subcpu_link_init(board.sub, scif3);
     }
 }
 

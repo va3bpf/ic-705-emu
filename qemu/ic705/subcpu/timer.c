@@ -245,3 +245,16 @@ void sub_timer_init(STM32L0State *s)
         t->update = timer_new_ns(QEMU_CLOCK_VIRTUAL, wrapped, t);
     }
 }
+
+/* The LCD backlight: TIM2 channel 1 on PA15 (alternate function), its duty
+ * the brightness the main CPU sends (CCR1; 0 is dark). 0 unless the timer
+ * runs, the channel's output is on and the pin is the timer's. */
+uint32_t stm32l0_backlight(STM32L0State *s)
+{
+    SubTimer *t = &s->tim[0];           /* TIM2 */
+
+    if (!(t->cr1 & CR1_CEN) || !(t->ccer & 1) || extract32(s->gpio[0].moder, 30, 2) != 2) {
+        return 0;
+    }
+    return t->ccr[0];
+}

@@ -23,6 +23,7 @@ void stm32l0_set_usart_tx_hook(STM32L0State *s, void (*fn)(void *, uint8_t), voi
 /* GPIO: drive an input pin (@port 'A'..'D', 'H'); read an output register */
 void stm32l0_set_pin(STM32L0State *s, char port, int bit, int level);
 uint32_t stm32l0_get_odr(STM32L0State *s, char port);
+uint32_t stm32l0_backlight(STM32L0State *s);     /* TIM2 CCR1 on PA15, 0 when dark */
 
 /* ADC: the level on channel @ch, 12-bit full scale */
 void stm32l0_set_adc(STM32L0State *s, int ch, uint16_t value);

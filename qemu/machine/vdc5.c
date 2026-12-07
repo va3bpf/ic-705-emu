@@ -53,6 +53,7 @@
 
 #include "rz_a1h.h"
 #include "rza1h_debug.h"
+#include "qemu/cutils.h"
 
 OBJECT_DECLARE_SIMPLE_TYPE(RZA1HVdc5State, RZA1H_VDC5)
 
@@ -120,23 +121,74 @@ static const hwaddr vdc5_planes[] = { 0x200, 0x900, 0x300, 0x380 };
 /*
  * IC-705 board: VDC50 runs only while its module clock does (STBCR9 bit 1,
  * MSTP91). Stopped, it raises no frame events and its registers read as 0
- * and ignore writes. The LCD shows a picture only with the clock running
- * and the panel powered (board.c: PWRS). Not modelled: the panel clock,
- * sync timings, LCD pins and the backlight (the sub-CPU's), all of which a
- * real LCD needs as well.
+ * and ignore writes. The LCD shows a picture only when everything a real
+ * panel needs is set up: the clock, the panel clock and sync timings the
+ * stock firmware uses (vdc5_panel_needs below), and on the board side
+ * (board.c) the supply rails, the LCD pins, the panel enable and the
+ * backlight. RZA1H_DEBUG=vdc5 logs what is missing.
  */
 #define STBCR9_VDC50    0x02
 
-bool (*rza1h_vdc5_panel_powered)(void);
+const char *(*rza1h_vdc5_panel_dark)(void);
 
 static bool vdc5_clocked(void)
 {
     return rza1h_module_clocked(9, STBCR9_VDC50);
 }
 
-static bool vdc5_lit(void)
+static uint32_t vdc5_reg32(RZA1HVdc5State *s, hwaddr off);
+
+/* The panel needs the timing it was made for: the panel clock on and divided
+ * as the stock firmware sets it, scaler 0's sync and active area (530x287
+ * total, 480x272 shown), and the LCD output in the stock format. Offsets from
+ * the block base 0xFCFF7400. */
+static const struct {
+    hwaddr off;
+    uint32_t mask, value;
+    const char *what;
+} vdc5_panel_needs[] = {
+    { 0x698, 0xffff, 0x3107, "panel clock (SYSCNT_PANEL_CLK)" },
+    { 0x110, ~0u, 0x011F0212, "SC0 sync period (SC0_SCL0_FRC4)" },
+    { 0x118, ~0u, 0x000C0110, "SC0 vertical area (SC0_SCL0_FRC6)" },
+    { 0x11C, ~0u, 0x002301E0, "SC0 horizontal area (SC0_SCL0_FRC7)" },
+    { 0x604, ~0u, 0x2000, "output format (OUT_SET)" },
+};
+
+static const char *vdc5_dark_reason(RZA1HVdc5State *s)
 {
-    return vdc5_clocked() && (!rza1h_vdc5_panel_powered || rza1h_vdc5_panel_powered());
+    static char why[96];
+
+    if (!vdc5_clocked()) {
+        return "VDC50 module clock stopped (STBCR9)";
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(vdc5_panel_needs); i++) {
+        uint32_t v = vdc5_reg32(s, vdc5_panel_needs[i].off) & vdc5_panel_needs[i].mask;
+
+        if (v != vdc5_panel_needs[i].value) {
+            snprintf(why, sizeof(why), "%s %08x, the panel needs %08x",
+                     vdc5_panel_needs[i].what, v, vdc5_panel_needs[i].value);
+            return why;
+        }
+    }
+    return rza1h_vdc5_panel_dark ? rza1h_vdc5_panel_dark() : NULL;
+}
+
+/* Lit, or dark with the reason logged when it changes (RZA1H_DEBUG=vdc5). */
+static bool vdc5_lit(RZA1HVdc5State *s)
+{
+    static char last[96] = "?";
+    const char *why = vdc5_dark_reason(s);
+    const char *now = why ? why : "";
+
+    if (strcmp(now, last)) {
+        if (why) {
+            rza1h_debug("vdc5", "LCD dark: %s", why);
+        } else {
+            rza1h_debug("vdc5", "LCD lit");
+        }
+        pstrcpy(last, sizeof(last), now);
+    }
+    return !why;
 }
 
 static void rza1h_vdc5_frame_tick(void *opaque)
@@ -236,16 +288,17 @@ static bool rza1h_vdc5_gfx_update(void *opaque)
     RZA1HVdc5State *s = RZA1H_VDC5(opaque);
     DisplaySurface *surf = qemu_console_surface(s->con);
     uint8_t row[VDC5_LCD_W * 4];
-    bool have_origin = false;
+    bool have_origin = false, lit;
     int org_x = 0, org_y = 0;
 
     if (!surf || surface_bits_per_pixel(surf) != 32) {
         return true;
     }
+    lit = vdc5_lit(s);
     for (int y = 0; y < VDC5_LCD_H; y++) {
         memset((uint8_t *)surface_data(surf) + y * surface_stride(surf), 0, VDC5_LCD_W * 4);
     }
-    for (size_t i = 0; vdc5_lit() && i < ARRAY_SIZE(vdc5_planes); i++) {
+    for (size_t i = 0; lit && i < ARRAY_SIZE(vdc5_planes); i++) {
         hwaddr p = vdc5_planes[i];
         uint32_t sel = vdc5_reg32(s, p + GR_AB1) & 3;
         uint32_t base = vdc5_reg32(s, p + GR_FLM2);

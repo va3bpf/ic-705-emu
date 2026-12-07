@@ -599,6 +599,36 @@ void rza1h_gpio_wake_reset(void)
     s->p2_prev = 0;
 }
 
+
+/* For board models that check how a pin is set up (ic705/board.c, the LCD):
+ * 0 for a port-mode pin, else the alternate function 1..8 as the hardware
+ * manual numbers them (1 + PFC + 2 PFCE + 4 PFCAE). */
+int rza1h_gpio_pin_function(int port, int bit)
+{
+    RZA1HGpioState *s = gpio_dev;
+    int f;
+
+    if (!s || port < 0 || port >= NUM_PORTS || !(s->pmc[port] >> bit & 1)) {
+        return 0;
+    }
+    f = load_le(&s->storage[0x500 + port * 4], 2) >> bit & 1;
+    f |= (load_le(&s->storage[0x600 + port * 4], 2) >> bit & 1) << 1;
+    f |= (load_le(&s->storage[0xA00 + port * 4], 2) >> bit & 1) << 2;
+    return f + 1;
+}
+
+/* The level a port-mode output pin drives, or -1 when the pin is not one
+ * (an input, or an alternate function). */
+int rza1h_gpio_output_level(int port, int bit)
+{
+    RZA1HGpioState *s = gpio_dev;
+
+    if (!s || port < 0 || port >= NUM_PORTS || (s->pmc[port] >> bit & 1) ||
+        (s->pm[port] >> bit & 1)) {
+        return -1;
+    }
+    return s->p[port] >> bit & 1;
+}
 static void rza1h_gpio_reset(DeviceState *dev)
 {
     RZA1HGpioState *s = RZA1H_GPIO(dev);

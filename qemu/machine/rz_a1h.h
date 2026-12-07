@@ -296,6 +296,8 @@ extern void (*rza1h_gpio_pin_hook)(int port, int bit, int level);
 void rza1h_gpio_set_input(DeviceState *dev, int port, int bit, int level);
 void rza1h_gpio_ext_irq(DeviceState *dev, int n);
 void rza1h_gpio_wake_reset(void);       /* deep-standby wake-up: port registers reset */
+int rza1h_gpio_pin_function(int port, int bit);  /* 0 port mode, else alternate function 1..8 */
+int rza1h_gpio_output_level(int port, int bit); /* port-mode output's level, else -1 */
 
 /*
  * SDHI0 (sdhi.c) and the board's SD slot: slot_powered says whether the
@@ -311,7 +313,7 @@ bool rza1h_module_clocked(int stbcr, uint8_t mstp);
 void rza1h_stbcr_reset(void);
 
 /* VDC50 (vdc5.c): whether the LCD panel has power (NULL: always). */
-extern bool (*rza1h_vdc5_panel_powered)(void);
+extern const char *(*rza1h_vdc5_panel_dark)(void);   /* why the panel is dark, NULL if lit */
 
 extern bool (*rza1h_sdhi_slot_powered)(void);
 extern void (*rza1h_sdhi_cd_hook)(bool inserted);

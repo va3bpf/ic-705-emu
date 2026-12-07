@@ -63,11 +63,13 @@ belong to the sub-CPU. The remote panel reads the RZ latches from the
 | P5_2 | A10 | SCSCK | out | SCIF3 clock → sub PB3 (SPI1 SCK) | [SM] [VM] |
 | P5_3 | B10 | SCTXD | out | SCIF3 TxD → sub PB5 (SPI1 MOSI); between transfers a GPIO, low = "send me your data" | [SM] [FW] [VM] |
 | P5_4 | C11 | SCRXD | in | SCIF3 RxD ← sub PB4 (SPI1 MISO); between transfers a GPIO, low = "sub has data" | [SM] [FW] [VM] |
+| P6_7 | D1 | LCD_ON | out | → display unit J71 pin 6 (DISP): high = panel on | [SM] p80/p85 [FW] |
 | P7_9 | K1 | SCACK | in | ← sub PB7, low = sub acknowledges a request | [SM] [FW] [VM] |
 | P7_11 | L2 | SCTRG | out | → sub PC13 (EXTI13), low = transfer request; wakes the sub from STOP | [SM] [FW] [VM] |
 | P7_15 | N3 | PWRS | out | high = radio supply rails on | [SM] [FW]: 1 on, 0 off |
 | P8_0/1, P8_8/9, P8_10/11 | | (encoders) | in | TWIN PBT, AF/RF-SQL, MULTI quadrature encoders | [FW] [VM] |
 | P8_7 | U4 | PWRK | in | POWER key, low = pressed, 47k pull-up to H3R3VM; deep-standby cancel factor 10 | [SM] [FW] [VM] |
+| P8_15 | AA1 | LCD_PWS | out | → display unit J71 pin 26: its supply, high while on | [SM] p80/p85 [FW] |
 | P10_2 | Y6 | STBYDS | out | Standby LED (Q82) | [SM] |
 | P10_3 | AB5 | PWRDS | out | POWER LED (Q81), high = on | [SM] [FW] |
 | P10_5 | N20 | BATTDS | out | CHARGE LED (Q111) | [SM] |
