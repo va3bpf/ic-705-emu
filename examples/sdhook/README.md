@@ -17,7 +17,8 @@ The program on the card runs only if all of these are true:
   firmware update);
 - POWER is not held for 5 s. Holding it is the escape: the POWER LED
   blinks three times and the stock firmware starts;
-- the slot's card-detect switch says a card is in;
+- the slot's card-detect switch says a card is in, read as a GPIO, and
+  SDHI0's own card detect agrees within 1 s;
 - the card starts up and holds FAT16 or FAT32;
 - `\IC-705\BOOT.BIN` exists and its header is valid: magic, version,
   header CRC, load range, entry point, and the CRC-32 of the whole program.
@@ -60,7 +61,10 @@ At reset nothing is set up for the card (service manual, MAIN UNIT 6/8):
 - SD_CD (P11_4) is pulled up to that same 3.3 V. Without slot power it
   reads low, as if a card were in. The hook switches the power on before it
   reads SD_CD;
-- SDHI0's module clocks are stopped (STBCR12 bits 3:2);
+- SDHI0's module clocks are stopped (STBCR12 bits 3:2). After its reset is
+  released, SDHI0 reports the card (SD_INFO1 bit 5) only after the card
+  detect time in SD_OPTION.CTOP: reset value P1 x 2^24, 262 ms. The hook
+  waits up to 1 s;
 - the pins P11_4 to P11_11 are GPIO. The stock firmware puts them in
   alternative mode 2; `sd_board_on()` (`examples/sdboot/sd.c`) uses the
   same settings, in the same order.
@@ -79,6 +83,27 @@ This makes:
 - `705SDB40.dat`: the patched package. `make_dat.py` checks the stock
   bootstrap MD5 (`9f97d0004c205a5d5bb247578098e153`) first, then decodes
   the result again to check it.
+
+`DIAG=1 sh examples/sdhook/build.sh firmware/705E140.dat` builds the
+diagnostic hook instead: `hook_diag.bin` and `705SDB4D.dat`. It shows on the
+POWER LED what it does:
+
+- a restart that is not a POWER switch-on (after a firmware update, say): two
+  short flashes, then the stock firmware;
+- a POWER switch-on: the LED on for 3 s (timed by the cycle counter), then
+  the program on the card, or, if it cannot start one, a code: a group of
+  flashes per number, the code twice, then the stock firmware.
+
+| Code       | Meaning                                                   |
+|------------|-----------------------------------------------------------|
+| 1, 1       | SD_CD never read low: no card                             |
+| 2, s, e    | `sd_init` failed at step s (1 card detect, 2 clock, 3 CMD0, 4 ACMD41, 5 CMD2, 6 CMD3, 7 CMD7, 8 CMD16, 9 transfer clock) with error e (1 no card, 2 time-out, 3 card error, 4 busy, 5 unusable) |
+| 3, e       | no FAT16/32 file system (6 none, 7 FAT12)                 |
+| 4, 8       | no `\IC-705` directory                                    |
+| 5, 8       | no `BOOT.BIN`                                             |
+| 6, n       | `BOOT.BIN` header: 1 size, 2 read, 3 magic or CRC, 4 load range |
+| 7, n       | loading: 1 read, 2 image CRC                              |
+| 8          | an exception                                              |
 
 To wrap your own program:
 `python3 mkboot.py prog.bin BOOT.BIN [--load 0x20100000] [--entry ADDR]`.
@@ -198,6 +223,28 @@ The full path through the updater, with this version:
    (`9f97d000...e153`) again. A short press with the same card then starts
    the stock firmware.
 
+## On a real radio
+
+Installed on an IC-705 (E, 1.40) with `705SDB4D.dat`, the program on the
+card runs, and switches off and on again with POWER. Three things the
+emulator did not show at first, all now modelled there too:
+
+- Icom's loader, on a POWER switch-on, turns on P8_7's input buffer (PIBC8)
+  and waits for the key to be let go. It makes P10_3 an output (LED on) only
+  if POWER is still held. The hook therefore drives P10_3 as an output itself
+  for every flash, and puts it back. Before, its codes never reached the LED.
+  A deep-standby wake-up resets the port registers (`qemu/machine/gpio.c`),
+  and a pin in GPIO mode reads 0 in PPR unless its PIBC bit is set.
+- SDHI0's card-detect time (see The SD slot). A 50 ms wait never saw the
+  card (`qemu/machine/sdhi.c` now waits CTOP's time).
+- The deep-standby cancel sources are in DSSSR at `0xFCFF1804`;
+  `0xFCFF1802` is DSCTR. The examples armed the wrong register, and a real
+  radio switched off by the example program did not wake up again until the
+  battery came out. They now switch off as the stock firmware does (main
+  image `0x20078278`): L2 cache standby, DSCTR, DSSSR, DSESR, DSFR (read, then
+  write 0), GIC CPU interface off, STBCR1. The emulator wakes only on a
+  source armed in DSSSR (`qemu/ic705/power.c`).
+
 ## Risk on a real radio
 
 The hook is in the bootstrap, the first code the chip runs from flash.
@@ -210,16 +257,11 @@ exception vectors are set or in the clean-up itself: clearing the hook's
 RAM, reading DSFR, starting the cycle counter. These use only the CPU and
 on-chip RAM.
 
-Assumptions not checked on a real radio:
-
-- the CPU runs at 384 MHz. At another speed the escape takes longer or
-  shorter: the LED blinks when it has happened;
-- the reading of the schematic: SDPWS high = power on, SD_CD low = card in.
-  If either is wrong, no program is started from the card; the stock
-  firmware still starts (with a wrong SD_CD, after the SD time-outs);
-- the slot power-up time (20 ms) is enough for SD_CD;
-- SDHI0 runs from a 64 MHz P1 clock, so the divider 2 gives 32 MHz, as
-  for the stock firmware, which uses the same divider.
+Checked on a real radio: SDPWS high = slot power on, SD_CD low = card in
+(5 of 5 reads with a card, 0 without), 20 ms is enough for SD_CD, and the
+escape takes a little over 5 s from the press (the loader waits first).
+Not measured: the SD clock (assumed P1 = 64 MHz, divider 2 = 32 MHz, as for
+the stock firmware, which uses the same divider).
 
 If the radio does not start at all, recovery needs the case opened:
 write the SPI flash chip (IS25LP128) with a programmer, use JTAG, or

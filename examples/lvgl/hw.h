@@ -47,7 +47,10 @@
 #define STBCR1          REG8(0xFCFE0020)
 #define STBCR5          REG8(0xFCFE0428)        /* bit 1: OSTM0 module stop */
 #define STBCR9          REG8(0xFCFE0438)        /* bit 1: VDC50 module stop */
-#define DSSSR           REG16(0xFCFF1802)
+#define DSCTR           REG8(0xFCFF1802)        /* EBUSKEEPE, RAMBOOT */
+#define DSSSR           REG16(0xFCFF1804)       /* deep-standby cancel sources */
+#define DSESR           REG16(0xFCFF1806)       /* their edges: 0 falling */
+#define L2_POWER_CTRL   REG32(0x3FFFFF80)       /* PL310 power control */
 #define DSFR            REG16(0xFCFF1808)
 
 #define LCD_W           480

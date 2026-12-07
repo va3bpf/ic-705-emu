@@ -63,8 +63,15 @@ void power_off_now(void)
     GICD_CTLR = 0;
     GPIO_P(10) &= ~PWRDS;                   /* POWER LED off */
     GPIO_P(7) &= ~PWRS;                     /* rails off */
+    /* as the stock firmware (main image 0x20078278) */
+    L2_POWER_CTRL = 1;                      /* L2 cache controller: standby mode */
+    (void)L2_POWER_CTRL;
+    DSCTR = 0;                              /* wake up through the normal boot */
     DSSSR = DSFR_PWRK;                      /* only POWER wakes us */
-    DSFR = 0;
+    DSESR &= ~DSFR_PWRK;                    /* on the press (falling edge) */
+    (void)DSFR;
+    DSFR = 0;                               /* flags clear: read, then write 0 */
+    GICC_CTLR = 0;                          /* GIC CPU interface off */
     STBCR1 = 0xC0;                          /* STBY | DEEP */
     (void)STBCR1;
     for (;;) {

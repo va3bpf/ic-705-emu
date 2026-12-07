@@ -58,6 +58,7 @@
 
 static int started, sdhc;
 static uint32_t rca;
+int sd_step;                    /* how far sd_init() got, for diagnostics */
 static uint32_t polls;          /* see expired() */
 
 /* Every wait loop also counts its polls, so it ends even if ticks() stood
@@ -140,14 +141,16 @@ static int expired(uint32_t t0, uint32_t ms)
     return ticks() - t0 > ms * TICKS_PER_MS || ++polls > POLL_LIMIT;
 }
 
-/* The card-detect bit may lag the controller's reset release: give it 50 ms. */
+/* After the controller's reset release, the card-detect bit shows the card
+ * only after SD_OPTION.CTOP's sampling time: reset value P1 x 2^24, 262 ms at
+ * 64 MHz (a real IC-705 never saw the card within 50 ms). Give it 1 s. */
 int sd_card_present(void)
 {
     uint32_t t0;
 
     start();
     for (t0 = ticks(); !(SD_INFO1 & INFO1_CARD_IN);)
-        if (expired(t0, 50))
+        if (expired(t0, 1000))
             return 0;
     return 1;
 }
@@ -279,19 +282,23 @@ int sd_init(void)
     int v2, r;
 
     polls = 0;
+    sd_step = 1;                        /* 1 card detect */
     if (!sd_card_present())
         return E_NOCARD;
     sdhc = 0;
+    sd_step = 2;                        /* 2 identification clock */
     if ((r = set_clock(CLK_DIV256)))
         return r;
     for (t0 = ticks(); !expired(t0, 2);)
         ;                               /* 74+ clocks before the first command */
 
+    sd_step = 3;                        /* 3 CMD0 */
     if ((r = command(0, 0, 0)))         /* GO_IDLE_STATE */
         return r;
     /* SEND_IF_COND: a version 2 card echoes the pattern, an old one stays silent */
     v2 = command(8, 0x1AA, 0) == 0 && (response() & 0xFFF) == 0x1AA;
 
+    sd_step = 4;                        /* 4 ACMD41: power-up */
     for (t0 = ticks(); !(ocr & 0x80000000u);) {  /* until power-up is done */
         if (expired(t0, 1000))
             return E_UNUSABLE;
@@ -301,15 +308,20 @@ int sd_init(void)
     }
     sdhc = v2 && (ocr & 0x40000000u);   /* CCS: block addressing */
 
+    sd_step = 5;                        /* 5 CMD2 */
     if ((r = command(2, 0, 0)))         /* ALL_SEND_CID */
         return r;
+    sd_step = 6;                        /* 6 CMD3 */
     if ((r = command(3, 0, 0)))         /* SEND_RELATIVE_ADDR */
         return r;
     rca = response() >> 16;
+    sd_step = 7;                        /* 7 CMD7 */
     if ((r = command(7, rca << 16, 0))) /* SELECT_CARD: transfer state */
         return r;
+    sd_step = 8;                        /* 8 CMD16 */
     if (!sdhc && (r = command(16, 512, 0)))     /* SET_BLOCKLEN */
         return r;
+    sd_step = 9;                        /* 9 transfer clock */
     if ((r = set_clock(CLK_DIV4)))
         return r;
     faster();

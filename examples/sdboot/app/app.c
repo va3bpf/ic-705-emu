@@ -39,8 +39,12 @@
 #define TICKS_PER_SEC 6000000u
 
 #define STBCR1   REG8(0xFCFE0020)       /* bits 7:6 = STBY, DEEP */
-#define DSSSR    REG16(0xFCFF1802)      /* deep-standby cancel sources */
+#define DSCTR    REG8(0xFCFF1802)       /* deep-standby control: EBUSKEEPE, RAMBOOT */
+#define DSSSR    REG16(0xFCFF1804)      /* deep-standby cancel sources */
+#define DSESR    REG16(0xFCFF1806)      /* their edges: 0 falling */
 #define DSFR     REG16(0xFCFF1808)      /* deep-standby cancel factor */
+#define ICCICR   REG32(0xE8202000)      /* GIC CPU interface control */
+#define L2_POWER_CTRL REG32(0x3FFFFF80) /* PL310 power control */
 #define DSFR_PWRK (1u << 10)
 
 #define PPR8     REG16(0xFCFE3220)      /* port 8 pin levels */
@@ -184,8 +188,15 @@ static void __attribute__((noreturn)) switch_off(void)
     hide();
     P11 &= ~SDPWS;                      /* SD slot power off */
     P7 &= ~PWRS;                        /* the radio's other rails off */
-    DSSSR = DSFR_PWRK;
-    DSFR = 0;
+    /* as the stock firmware (main image 0x20078278) */
+    L2_POWER_CTRL = 1;                  /* L2 cache controller: standby mode */
+    (void)L2_POWER_CTRL;
+    DSCTR = 0;                          /* wake up through the normal boot */
+    DSSSR = DSFR_PWRK;                  /* POWER may wake us, nothing else */
+    DSESR &= ~DSFR_PWRK;                /* on the press (falling edge) */
+    (void)DSFR;
+    DSFR = 0;                           /* flags clear: read, then write 0 */
+    ICCICR = 0;                         /* GIC CPU interface off */
     STBCR1 = 0xC0;                      /* STBY | DEEP */
     (void)STBCR1;                       /* written before the WFI */
     __asm__ volatile("cpsid if");

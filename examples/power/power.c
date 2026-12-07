@@ -23,7 +23,11 @@
 #define STBCR1   REG8(0xFCFE0020)       /* bits 7:6 = STBY, DEEP */
 #define STBCR5   REG8(0xFCFE0428)       /* bit 1: OSTM0 module stop */
 #define STBCR9   REG8(0xFCFE0438)       /* bit 1: VDC50 module stop */
-#define DSSSR    REG16(0xFCFF1802)      /* deep-standby cancel source select */
+#define DSCTR    REG8(0xFCFF1802)       /* deep-standby control: EBUSKEEPE, RAMBOOT */
+#define DSSSR    REG16(0xFCFF1804)      /* deep-standby cancel source select */
+#define DSESR    REG16(0xFCFF1806)      /* their edges: 0 falling */
+#define ICCICR   REG32(0xE8202000)      /* GIC CPU interface control */
+#define L2_POWER_CTRL REG32(0x3FFFFF80) /* PL310 power control */
 #define DSFR     REG16(0xFCFF1808)      /* deep-standby cancel factor (after wake) */
 #define DSFR_PWRK (1u << 10)
 
@@ -135,8 +139,15 @@ static void power_rails(int on)
 
 static void __attribute__((noreturn)) deep_standby(void)
 {
+    /* as the stock firmware (main image 0x20078278) */
+    L2_POWER_CTRL = 1;              /* L2 cache controller: standby mode */
+    (void)L2_POWER_CTRL;
+    DSCTR = 0;                      /* wake up through the normal boot */
     DSSSR = DSFR_PWRK;              /* only PWRK may wake us */
-    DSFR = 0;
+    DSESR &= ~DSFR_PWRK;            /* on the press (falling edge) */
+    (void)DSFR;
+    DSFR = 0;                       /* flags clear: read, then write 0 */
+    ICCICR = 0;                     /* GIC CPU interface off */
     STBCR1 = 0xC0;                  /* STBY | DEEP */
     (void)STBCR1;                   /* make sure the write landed before WFI */
     __asm__ volatile("cpsid if");

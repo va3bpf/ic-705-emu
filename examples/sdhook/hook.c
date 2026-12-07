@@ -39,9 +39,13 @@
 #define DSFR        REG16(0xFCFF1808)
 #define DSFR_PWRK   (1u << 10)
 #define PPR8        REG16(0xFCFE3220)       /* pin levels of port 8 */
-#define PWRK_DOWN() (!(PPR8 & (1u << 7)))   /* P8_7, low = pressed */
+#define PIBC8       REG16(0xFCFE7020)       /* port 8 input buffers, off at reset */
+#define PWRK        (1u << 7)               /* P8_7: POWER key, low = pressed */
+#define PWRK_DOWN() (!(PPR8 & PWRK))        /* needs PWRK's input buffer on */
 #define P10         REG16(0xFCFE3028)       /* output latch of port 10 */
-#define PWRDS       (1u << 3)               /* P10_3: POWER LED */
+#define PM10        REG16(0xFCFE3328)       /* port 10 direction, input at reset */
+#define PMC10       REG16(0xFCFE3428)
+#define PWRDS       (1u << 3)               /* P10_3: POWER LED, high = on */
 
 /* Port 11 (service manual MAIN UNIT 6/8, IC701): P11_3 SDPWS, high = slot
  * power on (Q801/Q802); P11_4 SD_CD, low = card in, pulled up to the slot's
@@ -85,8 +89,9 @@ void start_program(uint32_t entry) __attribute__((noreturn));
 
 /* What the hook changed, so that it can put it back. */
 static struct {
-    int pmu, port11, sdhi, mmu;             /* which of the below are saved */
+    int pmu, port11, sdhi, mmu, key, led;   /* which of the below are saved */
     uint32_t pmcr, pmcnten;
+    uint16_t pibc8, p10, pm10, pmc10;
     uint16_t p, pm, pmc, pfc, pfce, pfcae, pibc, pbdc, pipc;
     uint8_t stbcr12;
     volatile uint32_t *ttb;
@@ -99,6 +104,19 @@ void say(const char *fmt, ...)
     (void)fmt;
 }
 
+/* Why the card was not used: the step that failed and details (see the
+ * README's table). Only the diagnostic build (SDHOOK_DIAG) shows them. */
+extern int sd_step;
+static int why[3];
+
+static uint32_t fail(int stage, int detail, int more)
+{
+    why[0] = stage;
+    why[1] = detail;
+    why[2] = more;
+    return 0;
+}
+
 /* ---- the cycle counter (ticks(), sdboot.h) ---- */
 
 static void pmu_start(void)
@@ -108,7 +126,7 @@ static void pmu_start(void)
     __asm__ volatile("mrc p15, 0, %0, c9, c12, 0" : "=r"(was.pmcr));
     __asm__ volatile("mrc p15, 0, %0, c9, c12, 1" : "=r"(was.pmcnten));
     was.pmu = 1;
-    v = was.pmcr | 1u << 3 | 1u << 0;       /* D: count every 64 cycles; E */
+    v = was.pmcr | 1u << 3 | 1u << 2 | 1u << 0;  /* D: count every 64 cycles; C: from 0; E */
     __asm__ volatile("mcr p15, 0, %0, c9, c12, 0" : : "r"(v));
     __asm__ volatile("mcr p15, 0, %0, c9, c12, 1" : : "r"(1u << 31));  /* PMCCNTR on */
     __asm__ volatile("isb");
@@ -134,6 +152,60 @@ static void delay_ms(uint32_t ms)
         __asm__ volatile("" ::: "memory");
 }
 
+/* ---- the POWER key and the POWER LED, GPIO only ----
+ * Both pins are as the chip leaves them at reset (a deep-standby wake-up is a
+ * reset too): P8_7's input buffer is off, so PPR8 reads 0 there whatever the
+ * key does, and P10_3 is an input, so its latch does not reach the LED. */
+
+static void key_on(void)
+{
+    was.pibc8 = PIBC8;
+    was.key = 1;
+    PIBC8 = was.pibc8 | PWRK;
+    (void)PIBC8;
+}
+
+static void key_restore(void)
+{
+    if (!was.key)
+        return;
+    PIBC8 = was.pibc8;
+    was.key = 0;
+}
+
+/* POWER LED on or off: P10_3 a GPIO output, latch first. */
+static void led(int on)
+{
+    if (!was.led) {
+        was.p10 = P10;
+        was.pm10 = PM10;
+        was.pmc10 = PMC10;
+        was.led = 1;
+        P10 = was.p10 & ~PWRDS;
+        PMC10 = was.pmc10 & ~PWRDS;
+        PM10 = was.pm10 & ~PWRDS;
+    }
+    P10 = on ? P10 | PWRDS : P10 & ~PWRDS;
+}
+
+static void led_restore(void)
+{
+    if (!was.led)
+        return;
+    PM10 = was.pm10;                        /* an input again first */
+    P10 = was.p10;
+    PMC10 = was.pmc10;
+    was.led = 0;
+}
+
+static void flash(uint32_t on_ms, uint32_t off_ms)
+{
+    led(1);
+    delay_ms(on_ms);
+    led(0);
+    delay_ms(off_ms);
+}
+
 /* ---- POWER escape ---- */
 
 /* POWER held for ESCAPE_MS from now: skip the SD card. Also ends, as an
@@ -143,16 +215,11 @@ static int escape_requested(void)
 {
     uint32_t t0 = ticks();
 
+    delay_ms(1);                            /* input buffer just switched on */
     for (uint32_t n = 0; PWRK_DOWN(); n++) {
         if (ticks() - t0 >= ESCAPE_MS * TICKS_PER_MS || n >= 400000000u) {
-            uint16_t led = P10 & PWRDS;
-
-            for (int i = 0; i < 3; i++) {   /* acknowledge: three blinks */
-                P10 = (P10 & ~PWRDS) | (led ^ PWRDS);
-                delay_ms(150);
-                P10 = (P10 & ~PWRDS) | led;
-                delay_ms(150);
-            }
+            for (int i = 0; i < 3; i++)     /* acknowledge: three flashes */
+                flash(150, 150);
             return 1;
         }
     }
@@ -193,8 +260,11 @@ static void port11_restore(void)
     was.port11 = 0;
 }
 
-/* Power the slot and read its card-detect switch: 1 if a card is in. */
-static int card_in_slot(void)
+/* Power the slot and read its card-detect pin as a GPIO, five times 1 ms
+ * apart: how often it read low. Never low means no card; otherwise SDHI0's
+ * own card detect decides (sd_init), as in the stock firmware. On a real
+ * radio: 5 of 5 with a card, 0 without. */
+static int slot_power_on(void)
 {
     int low = 0;
 
@@ -203,11 +273,11 @@ static int card_in_slot(void)
     PM11 = was.pm & ~SDPWS;                 /* ... then drive: slot power on */
     PIBC11 = was.pibc | SD_CD;              /* read SD_CD as a GPIO input */
     delay_ms(POWER_UP_MS);
-    for (int i = 0; i < 5; i++) {           /* low five times, 1 ms apart */
+    for (int i = 0; i < 5; i++) {
         low += !(PPR11 & SD_CD);
         delay_ms(1);
     }
-    return low == 5;
+    return low;
 }
 
 /* ---- SDHI0: module clock, pins, MMU ---- */
@@ -303,38 +373,59 @@ static uint32_t load_program(void)
     uint32_t dir, dir_size, cluster, size, room;
     const struct boot_header *h;
     uint8_t *dest;
+    int r;
 
-    if (sd_init() || fat_mount())
-        return 0;
-    if (fat_find_in(0, "IC-705", 1, &dir, &dir_size) ||
-        fat_find_in(dir, "BOOT.BIN", 0, &cluster, &size))
-        return 0;
+    if ((r = sd_init()))
+        return fail(2, sd_step, -r);
+    if ((r = fat_mount()))
+        return fail(3, -r, 0);
+    if ((r = fat_find_in(0, "IC-705", 1, &dir, &dir_size)))
+        return fail(4, -r, 0);
+    if ((r = fat_find_in(dir, "BOOT.BIN", 0, &cluster, &size)))
+        return fail(5, -r, 0);
     if (size < 512 + 4)
-        return 0;
+        return fail(6, 1, 0);
 
     /* read the header sector alone first, into this hook's own RAM */
     {
         static uint8_t first[512] __attribute__((aligned(4)));
 
         if (fat_load(cluster, 512, first, sizeof first))
-            return 0;
+            return fail(6, 2, 0);
         h = (const struct boot_header *)first;
         if (memcmp_bytes(h->magic, "IC705SDB", 8) || h->version != 1 ||
             crc32(0, first, 28) != h->header_crc)
-            return 0;
+            return fail(6, 3, 0);
         if (h->size != size - 512 || h->load & 511 || h->load < LOAD_MIN + 512 ||
             h->load > LOAD_MAX || h->size > LOAD_MAX - h->load ||
             h->entry < h->load || h->entry >= h->load + h->size || h->entry & 3)
-            return 0;
+            return fail(6, 4, 0);
         dest = (uint8_t *)(h->load - 512);
         room = LOAD_MAX - (h->load - 512);
     }
     if (fat_load(cluster, size, dest, room))
-        return 0;
+        return fail(7, 1, 0);
     h = (const struct boot_header *)dest;               /* the copy loaded with it */
     if (crc32(0, dest + 512, h->size) != h->image_crc)
-        return 0;
+        return fail(7, 2, 0);
     return h->entry;
+}
+
+/* SDHOOK_DIAG: blink why[] on the POWER LED, twice: each number as that many
+ * short flashes, a pause between numbers, a longer one between the rounds.
+ * Needs the cycle counter running (before pmu_restore). */
+static void show_why(void)
+{
+#ifdef SDHOOK_DIAG
+    for (int round = 0; round < 2 && why[0]; round++) {
+        for (int k = 0; k < 3 && why[k] > 0; k++) {
+            for (int i = 0; i < why[k] && i < 15; i++)
+                flash(250, 350);
+            delay_ms(1200);
+        }
+        delay_ms(2000);
+    }
+#endif
 }
 
 /* ---- putting it all back ---- */
@@ -347,32 +438,63 @@ static void restore_all(void)
     unmap_peripherals();
     sdhi_off();
     port11_restore();
+    led_restore();
+    key_restore();
     pmu_restore();
 }
 
 /* hook.S: an exception happened while the hook ran. */
 void sdhook_fault(void)
 {
+    fail(8, 0, 0);
+    show_why();
     restore_all();
 }
 
 int sdhook_main(void)
 {
     uint32_t entry;
+    int low;
 
+#ifdef SDHOOK_DIAG
+    /* The hook runs: LED on for 3 s by the cycle counter (time it: longer
+     * means the CPU clock is slower than TICKS_PER_SEC assumes), or two short
+     * flashes if this was not a POWER switch-on. */
+    pmu_start();
+    if (!(DSFR & DSFR_PWRK)) {
+        flash(200, 300);
+        flash(200, 300);
+        restore_all();
+        return 0;
+    }
+    flash(3000, 1500);
+#else
     if (!(DSFR & DSFR_PWRK))
         return 0;                           /* not switched on with POWER */
     pmu_start();
-    if (escape_requested() || !card_in_slot()) {
+#endif
+    key_on();
+    if (escape_requested()) {
+        restore_all();
+        return 0;
+    }
+    low = slot_power_on();
+    if (low == 0) {                         /* SD_CD never low: no card */
+        fail(1, 1, 0);
+        show_why();
         restore_all();
         return 0;
     }
     sdhi_on();
     map_peripherals();
     entry = load_program();
-    if (entry)
+    if (entry) {
+        led_restore();
+        key_restore();
         start_program(entry);               /* slot, SDHI0 and pins stay on for it */
+    }
     sd_stop();
+    show_why();
     restore_all();
     return 0;
 }
