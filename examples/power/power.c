@@ -21,6 +21,8 @@
 #define REG32(a) (*(volatile uint32_t *)(a))
 
 #define STBCR1   REG8(0xFCFE0020)       /* bits 7:6 = STBY, DEEP */
+#define STBCR5   REG8(0xFCFE0428)       /* bit 1: OSTM0 module stop */
+#define STBCR9   REG8(0xFCFE0438)       /* bit 1: VDC50 module stop */
 #define DSSSR    REG16(0xFCFF1802)      /* deep-standby cancel source select */
 #define DSFR     REG16(0xFCFF1808)      /* deep-standby cancel factor (after wake) */
 #define DSFR_PWRK (1u << 10)
@@ -186,6 +188,9 @@ int main(void)
         deep_standby();
 
     PIBC8 |= 1u << 7;               /* PWRK input buffer */
+    STBCR5 &= ~0x02;                /* module clocks, stopped after reset: OSTM0 */
+    STBCR9 &= ~0x02;                /* VDC50 */
+    (void)STBCR9;
     OSTM0_TT = 1;
     OSTM0_CTL = 0x02;               /* free-running, no interrupt */
     OSTM0_TS = 1;

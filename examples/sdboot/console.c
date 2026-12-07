@@ -24,6 +24,10 @@
 #define SCFCR   REG16(SCIF0 + 0x18)
 #define SCEMR   REG16(SCIF0 + 0x28)
 #define STBCR4  REG8(0xFCFE0424)        /* bit 7: SCIF0 module stop */
+#define STBCR9  REG8(0xFCFE0438)        /* bit 1: VDC50 module stop */
+#define P7      REG16(0xFCFE301C)
+#define PM7     REG16(0xFCFE331C)
+#define PWRS    (1u << 15)              /* P7_15: the radio's rails, the LCD's too */
 #define FSR_TDFE (1u << 5)
 #define FSR_TEND (1u << 6)
 
@@ -95,7 +99,10 @@ void say(const char *fmt, ...)
 void console_init(void)
 {
     STBCR4 &= ~0x80;
-    (void)STBCR4;
+    STBCR9 &= ~0x02;                    /* VDC50 */
+    (void)STBCR9;
+    P7 |= PWRS;                         /* the LCD's supply: latch high, then drive */
+    PM7 &= ~PWRS;
     SCSCR = 0;
     SCFCR = 6;                          /* reset both FIFOs */
     SCFSR = 0;

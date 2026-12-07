@@ -61,6 +61,13 @@ int main(void)
     fill(20, 20, LCD_W - 40, LCD_H - 40, RGB(0, 64, 128));
     text(msg, (LCD_W - len * 8 * scale) / 2, (LCD_H - 8 * scale) / 2, scale, RGB(255, 220, 0));
 
+    /* After reset VDC50's module clock is stopped and the LCD has no power:
+     * start the clock (STBCR9 bit 1) and switch on PWRS (P7_15) */
+    *(volatile uint8_t *)0xFCFE0438 &= ~0x02;
+    (void)*(volatile uint8_t *)0xFCFE0438;
+    *(volatile uint16_t *)0xFCFE301C |= 1u << 15;       /* P7: latch high ... */
+    *(volatile uint16_t *)0xFCFE331C &= ~(1u << 15);    /* PM7: ... then drive */
+
     REG(0x0c) = 0x20100000;                  /* FLM2: frame buffer base */
     REG(0x10) = (LCD_W * 2) << 16;           /* FLM3: line stride in bytes */
     REG(0x18) = (LCD_H - 1) << 16;           /* FLM5: lines - 1 */

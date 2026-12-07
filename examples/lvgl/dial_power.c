@@ -46,6 +46,9 @@ bool power_key_down(void)
 
 void power_on(void)
 {
+    STBCR5 &= ~0x02;                        /* module clocks, stopped after reset: OSTM0 */
+    STBCR9 &= ~0x02;                        /* VDC50 */
+    (void)STBCR9;
     GPIO_PIBC(8) |= PWRK;
     GPIO_P(7) |= PWRS;
     GPIO_P(10) |= PWRDS;

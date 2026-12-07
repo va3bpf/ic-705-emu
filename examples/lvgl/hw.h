@@ -45,6 +45,8 @@
 
 /* Power: deep standby */
 #define STBCR1          REG8(0xFCFE0020)
+#define STBCR5          REG8(0xFCFE0428)        /* bit 1: OSTM0 module stop */
+#define STBCR9          REG8(0xFCFE0438)        /* bit 1: VDC50 module stop */
 #define DSSSR           REG16(0xFCFF1802)
 #define DSFR            REG16(0xFCFF1808)
 

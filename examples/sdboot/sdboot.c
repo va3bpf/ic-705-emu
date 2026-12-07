@@ -61,6 +61,8 @@ int main(void)
     uint32_t cluster, size, t0;
     int r;
 
+    REG8(0xFCFE0428) &= ~0x02;          /* STBCR5: OSTM0's clock, stopped after reset */
+    (void)REG8(0xFCFE0428);
     OSTM0_TT = 1;
     OSTM0_CTL = 0x02;                   /* free running, no interrupt */
     OSTM0_TS = 1;
