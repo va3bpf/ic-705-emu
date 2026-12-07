@@ -295,6 +295,7 @@ extern void (*rza1h_gpio_pm_hook)(int port, int bit, int input);
 extern void (*rza1h_gpio_pin_hook)(int port, int bit, int level);
 void rza1h_gpio_set_input(DeviceState *dev, int port, int bit, int level);
 void rza1h_gpio_ext_irq(DeviceState *dev, int n);
+void rza1h_gpio_wake_reset(void);       /* deep-standby wake-up: port registers reset */
 
 /*
  * SDHI0 (sdhi.c) and the board's SD slot: slot_powered says whether the

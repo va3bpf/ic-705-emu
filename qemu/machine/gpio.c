@@ -292,6 +292,11 @@ static uint16_t ssif_ws_pins(int port)
     return level ? (port == 2 ? 0x200 : 0x20) : 0;
 }
 
+static uint16_t gpio_pibc(RZA1HGpioState *s, int port)
+{
+    return load_le(&s->storage[RZA1H_GPIO_IBC_REL_OFFSET + port * 4], 2);
+}
+
 static uint64_t rza1h_gpio_read(void *opaque, hwaddr offset, unsigned size)
 {
     RZA1HGpioState *s = opaque;   /* hot path: no QOM cast check */
@@ -305,15 +310,25 @@ static uint64_t rza1h_gpio_read(void *opaque, hwaddr offset, unsigned size)
     switch (group) {
     case G_P:
         return s->p[port];
-    case G_PPR:
+    case G_PPR: {
+        uint16_t v = s->pin_level[port];
+
         if (port == 2 && s->fpga_model) {
             /* nSTATUS (P2_3) follows nCONFIG (P2_2); CONF_DONE (P2_7) */
-            uint16_t v = s->pin_level[2] & ~((1u << 3) | (1u << 7));
+            v &= ~((1u << 3) | (1u << 7));
             v |= (s->p[2] & (1u << 2)) << 1;
             v |= s->fpga_done ? 1u << 7 : 0;
-            return v | ssif_ws_pins(port);
         }
-        return s->pin_level[port] | ssif_ws_pins(port);
+        v |= ssif_ws_pins(port);
+        if (rza1h_board_ic705()) {
+            /* A pin in port mode (PMC 0) reaches PPR only through its input
+             * buffer, which PIBC switches on; off (the reset value) it
+             * reads 0. The stock firmware sets the PIBC bit before it
+             * reads such a pin. */
+            v &= s->pmc[port] | gpio_pibc(s, port);
+        }
+        return v;
+    }
     case G_PM:
         return s->pm[port];
     case G_PMC:
@@ -504,6 +519,10 @@ static void rza1h_gpio_write(void *opaque, hwaddr offset, uint64_t value,
     if (port == 2) {
         gpio_p2_update(s);
     }
+    if (port == 10 && group != G_PPR) {
+        rza1h_debug("gpio10", "P10=%04x PM10=%04x PMC10=%04x", s->p[10], s->pm[10],
+                    s->pmc[10]);
+    }
     /* The IC-705 board (qemu/ic705/board.c) follows direction and latch changes. */
     if (rza1h_board_ic705()) {
         gpio_notify(rza1h_gpio_pm_hook, port, direction_was, s->pm[port]);
@@ -555,10 +574,36 @@ static const MemoryRegionOps rza1h_gpio_ops = {
 
 static void rza1h_gpio_apply_pins(RZA1HGpioState *s, const char *spec);
 
+static RZA1HGpioState *gpio_dev;            /* the one instance, for the wake-up */
+
+/* A deep-standby wake-up resets the chip: the port registers go back to their
+ * reset values (all pins GPIO inputs, input buffers off), as at power-on.
+ * The pin levels outside, and the board's view of them, stay. */
+void rza1h_gpio_wake_reset(void)
+{
+    RZA1HGpioState *s = gpio_dev;
+
+    if (!s) {
+        return;
+    }
+    for (int port = 0; port < NUM_PORTS; port++) {
+        uint16_t pm_was = s->pm[port], p_was = s->p[port];
+
+        s->pm[port] = 0xffff;
+        s->p[port] = 0;
+        s->pmc[port] = 0;
+        gpio_notify(rza1h_gpio_pm_hook, port, pm_was, s->pm[port]);
+        gpio_notify(rza1h_gpio_out_hook, port, p_was, s->p[port]);
+    }
+    memset(s->storage, 0, sizeof(s->storage));
+    s->p2_prev = 0;
+}
+
 static void rza1h_gpio_reset(DeviceState *dev)
 {
     RZA1HGpioState *s = RZA1H_GPIO(dev);
 
+    gpio_dev = s;
     memset(s->p, 0, sizeof(s->p));
     for (int i = 0; i < NUM_PORTS; i++) {
         s->pm[i] = 0xffff; /* reset: all input */

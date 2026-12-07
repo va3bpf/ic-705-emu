@@ -166,6 +166,13 @@ struct RZA1HSdhiState {
     uint32_t buf_pos, buf_len;
     uint64_t commands, blocks;
     uint64_t bus_ns;            /* SD bus time so far (debug log) */
+
+    /* Card detect: after SDRST is released the controller samples SD_CD for
+     * SD_OPTION.CTOP's time (reset value 0xE: P1 x 2^24, 262 ms at 64 MHz)
+     * before INFO5 shows the card and INFO4 fires. A real IC-705 showed it:
+     * a 50 ms wait never saw the card. */
+    QEMUTimer *cd_timer;
+    int64_t cd_ready_ns;        /* INT64_MAX while held in reset */
 };
 
 /* IC-705 board: see the file comment. NULL: the slot always has power. */
@@ -489,6 +496,8 @@ static void sdhi_soft_reset(RZA1HSdhiState *s)
     ptimer_transaction_begin(s->timer);
     ptimer_stop(s->timer);
     ptimer_transaction_commit(s->timer);
+    timer_del(s->cd_timer);
+    s->cd_ready_ns = INT64_MAX;
     s->phase = SDHI_IDLE;
     s->stop = 0;
     s->seccnt = 0;
@@ -502,10 +511,29 @@ static void sdhi_soft_reset(RZA1HSdhiState *s)
     s->buf_pos = s->buf_len = 0;
 }
 
+/* SD_OPTION.CTOP: card detect time P1 x 2^(10 + CTOP), 0xF prohibited */
+static int64_t sdhi_cd_time_ns(RZA1HSdhiState *s)
+{
+    unsigned ctop = MIN(s->option & 0xf, 14);
+
+    return muldiv64(1ull << (10 + ctop), NANOSECONDS_PER_SECOND, SDHI_SDCLK_SRC_HZ);
+}
+
+static void sdhi_cd_settled(void *opaque)
+{
+    RZA1HSdhiState *s = opaque;
+
+    if (sdbus_get_inserted(&s->sdbus) && sdhi_powered()) {
+        s->info1 |= INFO1_INFO4;    /* card detect sees the inserted card */
+        sdhi_update_irq(s);
+    }
+}
+
 static uint64_t sdhi_read(void *opaque, hwaddr offset, unsigned size)
 {
     RZA1HSdhiState *s = RZA1H_SDHI(opaque);
-    bool inserted = sdhi_cd_low(s);
+    bool inserted = sdhi_cd_low(s) &&
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->cd_ready_ns;
 
     if (!sdhi_clocked()) {
         return 0;               /* module standby */
@@ -614,8 +642,9 @@ static void sdhi_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
     case SOFT_RST:
         if (!(v & SOFT_RST_SDRST)) {
             sdhi_soft_reset(s);
-        } else if (!(s->soft_rst & SOFT_RST_SDRST) && sdbus_get_inserted(&s->sdbus)) {
-            s->info1 |= INFO1_INFO4;    /* card detect sees the inserted card */
+        } else if (!(s->soft_rst & SOFT_RST_SDRST)) {
+            s->cd_ready_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + sdhi_cd_time_ns(s);
+            timer_mod(s->cd_timer, s->cd_ready_ns);
         }
         s->soft_rst = (v & SOFT_RST_SDRST) | 0x0006;
         break;
@@ -695,6 +724,8 @@ static void sdhi_init(Object *obj)
     ptimer_transaction_begin(s->timer);
     ptimer_set_freq(s->timer, SDHI_TIMER_FREQ_HZ);
     ptimer_transaction_commit(s->timer);
+    s->cd_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sdhi_cd_settled, s);
+    s->cd_ready_ns = INT64_MAX;
 }
 
 static void sdhi_class_init(ObjectClass *oc, const void *data)
