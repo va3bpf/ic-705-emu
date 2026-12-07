@@ -12,8 +12,8 @@
  * The two ways back to the stock firmware use as little as possible, and
  * nothing the other one uses beyond the CPU itself:
  *   POWER escape  the CPU's cycle counter and the POWER pin (P8_7, its input
- *                 buffer enabled by the loader). Hold POWER for 5 s: the POWER
- *                 LED blinks three times and the stock firmware starts.
+ *                 buffer enabled by the loader). Hold POWER for 0.5 s: the stock
+ *                 firmware starts at once.
  *   no card       the cycle counter and two GPIO pins: the slot's power switch
  *                 (P11_3) and its card-detect switch (P11_4). No SD
  *                 controller, no MMU change.
@@ -24,7 +24,7 @@
  *
  * Boots \IC-705\BOOT.BIN only when ALL of these hold:
  *   - the radio was switched on with POWER (deep-standby wake-up, DSFR bit 10);
- *   - POWER is not held for 5 s;
+ *   - POWER is not held for 0.5 s;
  *   - the card-detect switch says a card is in;
  *   - the card initialises and holds FAT16/FAT32;
  *   - \IC-705\BOOT.BIN exists and its 512-byte header (mkboot.py) is valid:
@@ -65,7 +65,7 @@
 
 #define STBCR12     REG8(0xFCFE0444)
 
-#define ESCAPE_MS   5000u
+#define ESCAPE_MS   500u                    /* the loader hands over at once */
 #define POWER_UP_MS 20u                     /* slot 3.3 V and SD_CD settle */
 
 #define LOAD_MIN    0x20010000u             /* above the loader (0x20004000..) */
@@ -198,7 +198,7 @@ static void led_restore(void)
     was.led = 0;
 }
 
-static void flash(uint32_t on_ms, uint32_t off_ms)
+static void __attribute__((unused)) flash(uint32_t on_ms, uint32_t off_ms)    /* diagnostic build */
 {
     led(1);
     delay_ms(on_ms);
@@ -208,20 +208,20 @@ static void flash(uint32_t on_ms, uint32_t off_ms)
 
 /* ---- POWER escape ---- */
 
-/* POWER held for ESCAPE_MS from now: skip the SD card. Also ends, as an
- * escape, if the counter stood still: a pin stuck low starts the stock
- * firmware. */
+/* POWER held for ESCAPE_MS from now: skip the SD card. Icom's loader waits
+ * for the key to be let go only briefly (on a radio the LED it lights at the
+ * end of that wait comes on as POWER goes down), so the key is still down
+ * here after a short press too: let go within ESCAPE_MS means the card.
+ * Also ends, as an escape, if the counter stood still: a pin stuck low
+ * starts the stock firmware. */
 static int escape_requested(void)
 {
     uint32_t t0 = ticks();
 
     delay_ms(1);                            /* input buffer just switched on */
     for (uint32_t n = 0; PWRK_DOWN(); n++) {
-        if (ticks() - t0 >= ESCAPE_MS * TICKS_PER_MS || n >= 400000000u) {
-            for (int i = 0; i < 3; i++)     /* acknowledge: three flashes */
-                flash(150, 150);
-            return 1;
-        }
+        if (ticks() - t0 >= ESCAPE_MS * TICKS_PER_MS || n >= 400000000u)
+            return 1;                       /* no flashes: no time lost */
     }
     return 0;
 }
@@ -457,9 +457,7 @@ int sdhook_main(void)
     int low;
 
 #ifdef SDHOOK_DIAG
-    /* The hook runs: LED on for 3 s by the cycle counter (time it: longer
-     * means the CPU clock is slower than TICKS_PER_SEC assumes), or two short
-     * flashes if this was not a POWER switch-on. */
+    /* Two short flashes if this was not a POWER switch-on. */
     pmu_start();
     if (!(DSFR & DSFR_PWRK)) {
         flash(200, 300);
@@ -467,17 +465,22 @@ int sdhook_main(void)
         restore_all();
         return 0;
     }
-    flash(3000, 1500);
 #else
     if (!(DSFR & DSFR_PWRK))
         return 0;                           /* not switched on with POWER */
     pmu_start();
 #endif
     key_on();
-    if (escape_requested()) {
+    if (escape_requested()) {               /* first: the stock firmware at once */
         restore_all();
         return 0;
     }
+#ifdef SDHOOK_DIAG
+    /* The hook runs and goes for the card: LED on for 3 s by the cycle
+     * counter (time it: longer means the CPU clock is slower than
+     * TICKS_PER_SEC assumes). */
+    flash(3000, 1500);
+#endif
     low = slot_power_on();
     if (low == 0) {                         /* SD_CD never low: no card */
         fail(1, 1, 0);

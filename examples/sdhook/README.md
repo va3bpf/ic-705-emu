@@ -15,8 +15,8 @@ The program on the card runs only if all of these are true:
 
 - the radio was switched on with POWER (not, for example, restarted after a
   firmware update);
-- POWER is not held for 5 s. Holding it is the escape: the POWER LED
-  blinks three times and the stock firmware starts;
+- POWER is not held for 0.5 s. Holding it is the escape: the stock firmware
+  starts at once, with no flashes;
 - the slot's card-detect switch says a card is in, read as a GPIO, and
   SDHI0's own card detect agrees within 1 s;
 - the card starts up and holds FAT16 or FAT32;
@@ -90,6 +90,7 @@ POWER LED what it does:
 
 - a restart that is not a POWER switch-on (after a firmware update, say): two
   short flashes, then the stock firmware;
+- a POWER switch-on with POWER held for 0.5 s: the stock firmware at once;
 - a POWER switch-on: the LED on for 3 s (timed by the cycle counter), then
   the program on the card, or, if it cannot start one, a code: a group of
   flashes per number, the code twice, then the stock firmware.
@@ -163,7 +164,8 @@ the POWER LED and the POWER key:
 
 - it brings the LCD up as the stock firmware does (`app/lcd.c`), and shows
   its uptime and how many frames the sub-CPU acknowledged;
-- the POWER LED blinks once a second while it runs;
+- the POWER LED stays on while it runs, as with the stock firmware (a
+  blinking LED there means sleep);
 - holding POWER for 1 s switches off as the stock firmware does: backlight
   and LCD off, LED off, PWRS low, slot power off, deep standby with POWER as
   the only wake-up. The next switch-on goes through the hook again.
@@ -272,7 +274,9 @@ on-chip RAM.
 
 Checked on a real radio: SDPWS high = slot power on, SD_CD low = card in
 (5 of 5 reads with a card, 0 without), 20 ms is enough for SD_CD, and the
-escape takes a little over 5 s from the press (the loader waits first).
+escape took about 7 s from the press when the hook waited 5 s. The loader's
+own wait for the key is short: its LED comes on as POWER goes down. The hook
+now waits 0.5 s.
 Not measured: the SD clock (assumed P1 = 64 MHz, divider 2 = 32 MHz, as for
 the stock firmware, which uses the same divider).
 

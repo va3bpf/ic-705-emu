@@ -9,7 +9,8 @@
  *   - the LCD, set up as the stock firmware does it (lcd.c): supply rails,
  *     VDC5, pins, backlight through the sub-CPU. It shows the program's
  *     uptime;
- *   - the POWER LED (PWRDS, P10_3) blinks once a second while it runs;
+ *   - the POWER LED (PWRDS, P10_3) stays on while it runs, as with the stock
+ *     firmware (a blinking LED there means sleep);
  *   - POWER held for 1 s switches off as the stock firmware does: LCD closed,
  *     LED off, PWRS low, the CPU into deep standby with only POWER to wake
  *     it. The next press starts the radio again through the hook: a short
@@ -168,12 +169,12 @@ static void __attribute__((noreturn)) switch_off(void)
 
 int main(void)
 {
-    uint32_t mark, blink, held_since = 0, secs = 0;
-    int held = 0, lit = 1;
+    uint32_t mark, held_since = 0, secs = 0;
+    int held = 0;
 
     pmu_start();
     PIBC8 |= PWRK;                      /* the POWER key's input buffer */
-    led(1);
+    led(1);                             /* on, steady, until switch-off */
 
     screen();
     lcd_on((const void *)FB);
@@ -193,7 +194,7 @@ int main(void)
     while (power_down())                /* still held from the press that woke us */
         ;
 
-    mark = blink = lcd_ticks();
+    mark = lcd_ticks();
     for (;;) {
         uint32_t now = lcd_ticks();
 
@@ -205,16 +206,11 @@ int main(void)
             if (!held) {
                 held = 1;
                 held_since = now;
-                led(1);                 /* steady while POWER is down */
             } else if (now - held_since >= TICKS_PER_SEC) {
                 switch_off();
             }
         } else {
             held = 0;
-            if (now - blink >= TICKS_PER_SEC / 2) {
-                blink = now;
-                led(lit = !lit);        /* on 0.5 s, off 0.5 s */
-            }
         }
     }
 }
