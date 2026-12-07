@@ -301,6 +301,17 @@ void rza1h_gpio_ext_irq(DeviceState *dev, int n);
  * card has its 3.3 V (NULL: always), cd_hook hears card insert/eject,
  * rza1h_sdhi_inserted() says whether a card is in.
  */
+/*
+ * Module clocks (rz_a1h.c): whether STBCR@stbcr (3..12) has all of @mstp
+ * clear, i.e. the module runs. Always true off the IC-705 board.
+ * rza1h_stbcr_reset() puts STBCR3..12 back to their reset values.
+ */
+bool rza1h_module_clocked(int stbcr, uint8_t mstp);
+void rza1h_stbcr_reset(void);
+
+/* VDC50 (vdc5.c): whether the LCD panel has power (NULL: always). */
+extern bool (*rza1h_vdc5_panel_powered)(void);
+
 extern bool (*rza1h_sdhi_slot_powered)(void);
 extern void (*rza1h_sdhi_cd_hook)(bool inserted);
 bool rza1h_sdhi_inserted(void);

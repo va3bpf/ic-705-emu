@@ -9,6 +9,10 @@
  *                        P5_3 and P7_11 sub-CPU link
  *   direction (PM)       P1_0/P1_1 EEPROM (open drain: input = released)
  *   latch and direction  P11_3 SDPWS: the SD slot's 3.3 V (output high = on)
+ *                        P7_15 PWRS: the radio's other supply rails (output
+ *                        high = on). The LCD is taken to be on one of them:
+ *                        it is dark while the stock firmware is off. Not
+ *                        traced on the schematic.
  *   input from outside   P8_7 PWRK and P3_9 VBUS, the deep-standby wake-ups
  * Devices drive RZ input pins with ic705_set_pin(). P11_4 is SD_CD: low with a
  * card in, and low without slot power too (its pull-up goes to the slot's
@@ -34,6 +38,7 @@ static struct {
     bool p1_latch[2];           /* EEPROM pins P1_0 SCL, P1_1 SDA */
     bool p1_input[2];
     bool sdpws_latch, sdpws_output;     /* P11_3 */
+    bool pwrs_latch, pwrs_output;       /* P7_15 */
 } board = { .p1_input = { true, true } };
 
 static qemu_irq gic_in(DeviceState *gic, int id)
@@ -69,6 +74,12 @@ static void sd_cd_pin(void)
     ic705_set_pin(11, 4, sd_slot_powered() && !rza1h_sdhi_inserted());
 }
 
+/* vdc5.c: the LCD has power while P7_15 (PWRS) drives high. */
+static bool lcd_powered(void)
+{
+    return board.pwrs_output && board.pwrs_latch;
+}
+
 static void sd_cd_changed(bool inserted)
 {
     sd_cd_pin();
@@ -88,6 +99,9 @@ static void eeprom_pins_changed(void)
 
 static void output_changed(int port, int bit, int level)
 {
+    if (port == 7 && bit == 15) {
+        board.pwrs_latch = level;
+    }
     if (port == 1 && bit <= 1) {
         board.p1_latch[bit] = level;
         eeprom_pins_changed();
@@ -111,6 +125,8 @@ static void direction_changed(int port, int bit, int input)
     } else if (port == 11 && bit == 3) {
         board.sdpws_output = !input;
         sd_cd_pin();
+    } else if (port == 7 && bit == 15) {
+        board.pwrs_output = !input;
     }
 }
 
@@ -156,6 +172,7 @@ void ic705_board_init(MachineState *machine, ARMCPU *cpu, DeviceState *gic,
     rza1h_gpio_pin_hook = ic705_power_pin;
     rza1h_sdhi_slot_powered = sd_slot_powered;
     rza1h_sdhi_cd_hook = sd_cd_changed;
+    rza1h_vdc5_panel_powered = lcd_powered;
     ic705_power_init(cpu);
     ic705_touch_init(OBJECT(machine));
     ic705_panel_input_init(gpio);

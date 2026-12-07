@@ -14,7 +14,8 @@
  *
  * The reset runs on the CPU's own thread: done from the main loop it would
  * leave a vCPU that sleeps in WFI asleep when QEMU runs without -icount.
- * RAM and peripherals keep their state, as in deep standby.
+ * RAM and peripherals keep their state, as in deep standby, except the
+ * module-stop registers STBCR3..12, which go back to their reset values.
  *
  * RZA1H_DSFR sets the value DSFR holds after a machine reset (default 0, so
  * a cold start finds no wake-up reason and the firmware returns to deep
@@ -54,6 +55,7 @@ static void wake_on_cpu(CPUState *cs, run_on_cpu_data data)
     uint8_t zero = 0;
 
     address_space_write(&address_space_memory, STBCR1, MEMTXATTRS_UNSPECIFIED, &zero, 1);
+    rza1h_stbcr_reset();            /* the chip comes out of deep standby through a reset */
     cpu_reset(cs);
     cpu_set_pc(cs, RZA1H_FLASH_BASE);
     write_dsfr(1u << data.host_int);

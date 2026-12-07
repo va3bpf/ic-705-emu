@@ -23,9 +23,9 @@
  * backend (QMP eject / blockdev-change-medium) through sd-bus set_inserted,
  * raising INFO3/INFO4 like the real SD_CD pin.
  *
- * Simplifications, deliberate: commands and blocks complete after a fixed
- * short delay (SDHI_EVENT_NS) rather than at SD_CLK rate -- never from inside
- * the triggering MMIO write, which is the race dmac.c's comment documents.
+ * Commands and blocks complete after the time they take on the bus at the
+ * programmed SD_CLK and bus width (sdhi_step_ns), never from inside the
+ * triggering MMIO write, which is the race dmac.c's comment documents.
  * CRC/END/CMD errors never happen. With CC_EXT_MODE.DMASDRW the "dma-req"
  * line (to dmac.c) replaces BRE/BWE, as the manual says; the body.bin driver
  * uses PIO for the card-register reads and DMA ch7 for sectors. SDIO
@@ -56,7 +56,6 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qom/object.h"
-#include "system/address-spaces.h"
 
 #include "rz_a1h.h"
 #include "rza1h_debug.h"
@@ -136,7 +135,6 @@ OBJECT_DECLARE_SIMPLE_TYPE(RZA1HSdhiState, RZA1H_SDHI)
 #define CC_EXT_DMASDRW  (1 << 1)
 
 #define SDHI_SIZE       0x100
-#define SDHI_EVENT_NS   20000
 #define SDHI_TIMER_FREQ_HZ 1000000000
 
 typedef enum {
@@ -167,6 +165,7 @@ struct RZA1HSdhiState {
     uint8_t buf[512];
     uint32_t buf_pos, buf_len;
     uint64_t commands, blocks;
+    uint64_t bus_ns;            /* SD bus time so far (debug log) */
 };
 
 /* IC-705 board: see the file comment. NULL: the slot always has power. */
@@ -174,14 +173,11 @@ bool (*rza1h_sdhi_slot_powered)(void);
 void (*rza1h_sdhi_cd_hook)(bool inserted);
 static RZA1HSdhiState *sdhi0;
 
-#define STBCR12         0xFCFE0444
 #define STBCR12_SDHI0   0x0C        /* MSTP123, MSTP122 */
 
 static bool sdhi_clocked(void)
 {
-    return !rza1h_board_ic705() ||
-           !(address_space_ldub(&address_space_memory, STBCR12, MEMTXATTRS_UNSPECIFIED,
-                                NULL) & STBCR12_SDHI0);
+    return rza1h_module_clocked(12, STBCR12_SDHI0);
 }
 
 static bool sdhi_powered(void)
@@ -213,14 +209,65 @@ static void sdhi_update_irq(RZA1HSdhiState *s)
                              s->buf_pos < s->buf_len);
 }
 
+/*
+ * Bus timing. SD_CLK is the SDHI clock divided by SD_CLK_CTRL[7:0]: 0xFF = /1,
+ * 0x00 = /2, 0x01 = /4, 0x02 = /8 ... 0x80 = /512. The SDHI clock is P1phi,
+ * 64 MHz on the IC-705 (384 MHz CPU, 48 MHz USB_X1, clock mode 1; OSTM's
+ * P0phi is 32 MHz). SD_OPTION bit 15 (WIDTH) set = 1 data line, clear = 4.
+ * Each step takes what it takes on the bus: a command with its response
+ * (48 + 48 bits and the gaps, about 104 clocks), a data block (its bits over
+ * the data lines, CRC16, start/end bits and the read access gap, about
+ * 26 clocks). The card's own delays (busy, internal access) are not modelled.
+ */
+#define SDHI_SDCLK_SRC_HZ   64000000
+#define SD_OPTION_WIDTH1    (1 << 15)
+#define CMD_CLOCKS          104
+#define BLOCK_EXTRA_CLOCKS  26
+
+static uint32_t sdhi_clk_div(RZA1HSdhiState *s)
+{
+    uint8_t d = s->clk_ctrl & 0xff;
+
+    if (d == 0xff) {
+        return 1;
+    }
+    for (int i = 0; i < 8; i++) {
+        if (d & (1 << i)) {
+            return 4u << i;
+        }
+    }
+    return 2;
+}
+
+static uint64_t sdhi_clocks_ns(RZA1HSdhiState *s, uint64_t clocks)
+{
+    return clocks * sdhi_clk_div(s) * NANOSECONDS_PER_SECOND / SDHI_SDCLK_SRC_HZ;
+}
+
+static uint32_t sdhi_block_size(RZA1HSdhiState *s);
+
+/* how long the step the device is about to make takes on the bus */
+static uint64_t sdhi_step_ns(RZA1HSdhiState *s)
+{
+    if (s->phase == SDHI_READ || s->phase == SDHI_WRITE) {
+        unsigned width = s->option & SD_OPTION_WIDTH1 ? 1 : 4;
+
+        return sdhi_clocks_ns(s, sdhi_block_size(s) * 8 / width + BLOCK_EXTRA_CLOCKS);
+    }
+    return sdhi_clocks_ns(s, CMD_CLOCKS);
+}
+
 /* Re-arming from the ptimer's own callback must not open a nested transaction
  * (ptimer asserts; the same trap scif.c's front-panel pacing hit). */
 static void sdhi_schedule(RZA1HSdhiState *s)
 {
+    uint64_t ns = sdhi_step_ns(s);
+
+    s->bus_ns += ns;
     if (!s->in_event) {
         ptimer_transaction_begin(s->timer);
     }
-    ptimer_set_count(s->timer, SDHI_EVENT_NS);
+    ptimer_set_count(s->timer, ns);
     ptimer_run(s->timer, 1);
     if (!s->in_event) {
         ptimer_transaction_commit(s->timer);
@@ -517,8 +564,13 @@ static void sdhi_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
             break;
         }
         s->cmd = v;
-        rza1h_debug("sdhi", "SD_CMD=%04x written: INFO1_MASK=%04x INFO2_MASK=%04x DMA=%d",
-                   v, s->info1_mask, s->info2_mask, !!(s->cc_ext_mode & CC_EXT_DMASDRW));
+        rza1h_debug("sdhi", "t=%.3f ms SD_CMD=%04x written: INFO1_MASK=%04x INFO2_MASK=%04x "
+                   "DMA=%d, SD_CLK /%u %s, %" PRIu64 " commands %" PRIu64 " blocks "
+                   "%.3f ms bus so far",
+                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e6, v, s->info1_mask,
+                   s->info2_mask, !!(s->cc_ext_mode & CC_EXT_DMASDRW), sdhi_clk_div(s),
+                   s->option & SD_OPTION_WIDTH1 ? "1-bit" : "4-bit", s->commands, s->blocks,
+                   s->bus_ns / 1e6);
         s->err_sts1 = 0x2000;
         s->err_sts2 = 0;
         s->phase = SDHI_CMD;
@@ -539,9 +591,18 @@ static void sdhi_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
     case SD_INFO2:      s->info2 &= v | ~INFO2_FLAGS; break;
     case SD_INFO1_MASK: s->info1_mask = v & INFO1_FLAGS; break;
     case SD_INFO2_MASK: s->info2_mask = v & INFO2_FLAGS; break;
-    case SD_CLK_CTRL:   s->clk_ctrl = v & 0x3ff; break;
+    case SD_CLK_CTRL:
+        s->clk_ctrl = v & 0x3ff;
+        rza1h_debug("sdhi", "SD_CLK_CTRL=%04x: SD_CLK %u kHz%s", s->clk_ctrl,
+                   SDHI_SDCLK_SRC_HZ / sdhi_clk_div(s) / 1000,
+                   s->clk_ctrl & (1 << 8) ? "" : " (SCLKEN off)");
+        break;
     case SD_SIZE:       s->size = v & 0x3ff; break;
-    case SD_OPTION:     s->option = (v & 0x80ff) | 0x4000; break;
+    case SD_OPTION:
+        s->option = (v & 0x80ff) | 0x4000;
+        rza1h_debug("sdhi", "SD_OPTION=%04x: %s bus", s->option,
+                   s->option & SD_OPTION_WIDTH1 ? "1-bit" : "4-bit");
+        break;
     case SD_BUF0:
     case SD_BUF0 + 2:   sdhi_buf_write(s, value, size); break;
     case SDIO_MODE:     s->sdio_mode = v & 0x0305; break;

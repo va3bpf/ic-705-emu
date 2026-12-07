@@ -67,6 +67,7 @@ struct RZA1HOstmState {
     qemu_irq irq;
     ptimer_state *timer;
 
+    uint32_t channel;   /* 0 or 1: its module-stop bit, see ostm_clocked() */
     uint32_t cmp;
     uint32_t ctl;
     int64_t start_ns; /* QEMU_CLOCK_VIRTUAL time of the last TS write */
@@ -101,10 +102,21 @@ static uint32_t rza1h_ostm_cnt(RZA1HOstmState *s)
     return (uint32_t)muldiv64(elapsed_ns, OSTM_FREQ_HZ, NANOSECONDS_PER_SECOND);
 }
 
+/* IC-705 board: OSTM0/OSTM1 run only while their module clocks do (STBCR5
+ * bit 1 = MSTP51 for OSTM0, bit 0 = MSTP50 for OSTM1; stopped at reset).
+ * Stopped, the registers read as 0, ignore writes, and no interrupt fires. */
+static bool ostm_clocked(RZA1HOstmState *s)
+{
+    return rza1h_module_clocked(5, s->channel ? 0x01 : 0x02);
+}
+
 static uint64_t rza1h_ostm_read(void *opaque, hwaddr offset, unsigned size)
 {
     RZA1HOstmState *s = RZA1H_OSTM(opaque);
 
+    if (!ostm_clocked(s)) {
+        return 0;
+    }
     switch (offset) {
     case 0x00: /* CMP */
         return s->cmp;
@@ -125,6 +137,9 @@ static void rza1h_ostm_write(void *opaque, hwaddr offset, uint64_t value,
 {
     RZA1HOstmState *s = RZA1H_OSTM(opaque);
 
+    if (!ostm_clocked(s)) {
+        return;
+    }
     switch (offset) {
     case 0x00: /* CMP */
         s->cmp = value;
@@ -177,7 +192,9 @@ static void rza1h_ostm_tick(void *opaque)
     /* Real OSTM interrupts are edge events cleared via the GIC's own EOI
      * (already handled correctly by QEMU's real arm_gic device) -- there's
      * no separate "clear pending" register in this device to model. */
-    qemu_irq_pulse(s->irq);
+    if (ostm_clocked(s)) {
+        qemu_irq_pulse(s->irq);
+    }
     if (s->ctl & OSTM_CTL_MD1) {
         /* free-running: the next match is one full wrap later (inside ptimer_tick's
          * transaction, so the new period takes effect for the next expiry) */
@@ -222,10 +239,15 @@ static void rza1h_ostm_realize(DeviceState *dev, Error **errp)
     ptimer_transaction_commit(s->timer);
 }
 
+static const Property rza1h_ostm_properties[] = {
+    DEFINE_PROP_UINT32("channel", RZA1HOstmState, channel, 0),
+};
+
 static void rza1h_ostm_class_init(ObjectClass *oc, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(oc);
 
+    device_class_set_props(dc, rza1h_ostm_properties);
     dc->realize = rza1h_ostm_realize;
     device_class_set_legacy_reset(dc, rza1h_ostm_reset);
 }

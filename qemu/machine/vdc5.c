@@ -117,10 +117,35 @@ static const hwaddr vdc5_planes[] = { 0x200, 0x900, 0x300, 0x380 };
 #define GR_AB2      0x24
 #define GR_AB3      0x28
 
+/*
+ * IC-705 board: VDC50 runs only while its module clock does (STBCR9 bit 1,
+ * MSTP91). Stopped, it raises no frame events and its registers read as 0
+ * and ignore writes. The LCD shows a picture only with the clock running
+ * and the panel powered (board.c: PWRS). Not modelled: the panel clock,
+ * sync timings, LCD pins and the backlight (the sub-CPU's), all of which a
+ * real LCD needs as well.
+ */
+#define STBCR9_VDC50    0x02
+
+bool (*rza1h_vdc5_panel_powered)(void);
+
+static bool vdc5_clocked(void)
+{
+    return rza1h_module_clocked(9, STBCR9_VDC50);
+}
+
+static bool vdc5_lit(void)
+{
+    return vdc5_clocked() && (!rza1h_vdc5_panel_powered || rza1h_vdc5_panel_powered());
+}
+
 static void rza1h_vdc5_frame_tick(void *opaque)
 {
     RZA1HVdc5State *s = RZA1H_VDC5(opaque);
 
+    if (!vdc5_clocked()) {
+        return;
+    }
     s->frames++;
     /* GRn_UPDATE: IBUS_VEN (b0), P_VEN (b4) and UPDATE (b8) request that the plane's new
      * register values take effect at the next vsync, and read back as 1 until they have.
@@ -141,6 +166,9 @@ static uint64_t rza1h_vdc5_read(void *opaque, hwaddr offset, unsigned size)
     RZA1HVdc5State *s = RZA1H_VDC5(opaque);
     uint64_t val = 0;
 
+    if (!vdc5_clocked()) {
+        return 0;
+    }
     if (size == 4 && offset >= VDC5_SYSCNT_INT1 && offset < VDC5_SYSCNT_INT1 + 12) {
         return s->status[(offset - VDC5_SYSCNT_INT1) / 4];
     }
@@ -156,6 +184,9 @@ static void rza1h_vdc5_write(void *opaque, hwaddr offset, uint64_t value,
 {
     RZA1HVdc5State *s = RZA1H_VDC5(opaque);
 
+    if (!vdc5_clocked()) {
+        return;
+    }
     if (size == 4 && offset >= VDC5_SYSCNT_INT1 && offset < VDC5_SYSCNT_INT1 + 12) {
         s->status[(offset - VDC5_SYSCNT_INT1) / 4] &= (uint32_t)value;
         rza1h_vdc5_update_irq(s);
@@ -214,7 +245,7 @@ static bool rza1h_vdc5_gfx_update(void *opaque)
     for (int y = 0; y < VDC5_LCD_H; y++) {
         memset((uint8_t *)surface_data(surf) + y * surface_stride(surf), 0, VDC5_LCD_W * 4);
     }
-    for (size_t i = 0; i < ARRAY_SIZE(vdc5_planes); i++) {
+    for (size_t i = 0; vdc5_lit() && i < ARRAY_SIZE(vdc5_planes); i++) {
         hwaddr p = vdc5_planes[i];
         uint32_t sel = vdc5_reg32(s, p + GR_AB1) & 3;
         uint32_t base = vdc5_reg32(s, p + GR_FLM2);

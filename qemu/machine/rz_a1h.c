@@ -101,12 +101,42 @@ static MemoryRegion *add_plain_ram_region(MemoryRegion *sysmem, const char *name
     return mr;
 }
 
+/*
+ * Module clocks (IC-705 board). STBCR3..STBCR12 (0xFCFE0420 + 4 * (n - 3))
+ * stop a module while its MSTP bit is 1. At reset every module is stopped
+ * (0xFF), except SPIBSC0 (STBCR9 bit 3): the boot ROM runs it to fetch code
+ * from the serial flash in boot mode 3, so code at 0x18000000 finds it on.
+ * Deep-standby wake-up is a reset too, so power.c calls this again.
+ * Models gated on these bits: ostm.c, scif.c, vdc5.c, sdhi.c.
+ */
+static uint8_t *cpg_ram;
+
+void rza1h_stbcr_reset(void)
+{
+    if (!cpg_ram || !rza1h_board_ic705()) {
+        return;
+    }
+    for (int n = 3; n <= 12; n++) {
+        cpg_ram[0x420 + 4 * (n - 3)] = 0xFF;
+    }
+    cpg_ram[0x438] = 0xF7;                      /* STBCR9: SPIBSC0 running */
+}
+
+bool rza1h_module_clocked(int stbcr, uint8_t mstp)
+{
+    if (!cpg_ram || !rza1h_board_ic705() || stbcr < 3 || stbcr > 12) {
+        return true;
+    }
+    return !(cpg_ram[0x420 + 4 * (stbcr - 3)] & mstp);
+}
+
 static void rza1h_cpu_reset(void *opaque)
 {
     ARMCPU *cpu = opaque;
     CPUState *cs = CPU(cpu);
 
     cpu_reset(cs);
+    rza1h_stbcr_reset();
     if (rza1h_board_ic705()) {
         ic705_power_reset();                    /* deep-standby wake-up reason */
     }
@@ -222,6 +252,7 @@ static void rza1h_init(MachineState *machine)
      * INTC_ID_OSTM1TINT, wired for symmetry with OSTM0 though this
      * particular caller only polls CNT and never takes the interrupt. */
     ostm1 = qdev_new(TYPE_RZA1H_OSTM);
+    qdev_prop_set_uint32(ostm1, "channel", 1);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(ostm1), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(ostm1), 0, RZA1H_OSTM1_BASE);
     sysbus_connect_irq(SYS_BUS_DEVICE(ostm1), 0,
@@ -294,12 +325,9 @@ static void rza1h_init(MachineState *machine)
         MemoryRegion *cpg = add_plain_ram_region(sysmem, "rza1h.cpg-main",
                                                  RZA1H_CPG_MAIN_BASE, RZA1H_CPG_MAIN_SIZE);
 
-        /* IC-705: STBCR12 starts with every SDHI module stopped, as on the
-         * chip (the stock firmware writes 0xF0 to start them, 0xFF to stop);
-         * sdhi.c follows its SDHI0 bits. */
-        if (rza1h_board_ic705()) {
-            ((uint8_t *)memory_region_get_ram_ptr(cpg))[0x444] = 0xFF;
-        }
+        /* IC-705: the STBCRs start as on the chip (rza1h_stbcr_reset) */
+        cpg_ram = memory_region_get_ram_ptr(cpg);
+        rza1h_stbcr_reset();
     }
     add_plain_ram_region(sysmem, "rza1h.cpg-deep-standby",
                          RZA1H_CPG_DEEP_STANDBY_BASE, RZA1H_CPG_DEEP_STANDBY_SIZE);

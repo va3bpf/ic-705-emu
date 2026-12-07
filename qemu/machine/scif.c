@@ -500,10 +500,21 @@ void rza1h_scif_get_mode(DeviceState *dev, uint16_t *smr, uint16_t *scr, int *rx
     *rxq = s->far.count + s->rx_pending;        /* bytes waiting for the guest */
 }
 
+/* IC-705 board: SCIFn runs only while its module clock does (STBCR4 bit
+ * 7 - n, MSTP47 = SCIF0 ... MSTP40 = SCIF7; all stopped at reset). Stopped,
+ * the registers read as 0 and ignore writes. */
+static bool scif_clocked(RZA1HScifState *s)
+{
+    return s->channel > 7 || rza1h_module_clocked(4, 0x80 >> s->channel);
+}
+
 static uint64_t rza1h_scif_read(void *opaque, hwaddr offset, unsigned size)
 {
     RZA1HScifState *s = RZA1H_SCIF(opaque);
 
+    if (!scif_clocked(s)) {
+        return 0;
+    }
     switch (offset) {
     case REG_SMR:
         return s->smr;
@@ -1199,6 +1210,9 @@ static void rza1h_scif_write(void *opaque, hwaddr offset, uint64_t value,
     RZA1HScifState *s = RZA1H_SCIF(opaque);
     uint8_t byte;
 
+    if (!scif_clocked(s)) {
+        return;
+    }
     switch (offset) {
     case REG_SMR:
         s->smr = value;
