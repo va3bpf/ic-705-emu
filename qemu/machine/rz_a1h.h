@@ -297,6 +297,15 @@ void rza1h_gpio_set_input(DeviceState *dev, int port, int bit, int level);
 void rza1h_gpio_ext_irq(DeviceState *dev, int n);
 
 /*
+ * SDHI0 (sdhi.c) and the board's SD slot: slot_powered says whether the
+ * card has its 3.3 V (NULL: always), cd_hook hears card insert/eject,
+ * rza1h_sdhi_inserted() says whether a card is in.
+ */
+extern bool (*rza1h_sdhi_slot_powered)(void);
+extern void (*rza1h_sdhi_cd_hook)(bool inserted);
+bool rza1h_sdhi_inserted(void);
+
+/*
  * SCIF (scif.c). A device on the far end of a channel:
  *   tx_hook     receives each byte the guest transmits (instead of the chardev)
  *   rx_byte     queues a byte for the guest to receive, delivered one byte

@@ -8,8 +8,11 @@
  *   output latch (P)     P1_0/P1_1 EEPROM, P2_x Wi-Fi power, P3_4/5/10 touch,
  *                        P5_3 and P7_11 sub-CPU link
  *   direction (PM)       P1_0/P1_1 EEPROM (open drain: input = released)
+ *   latch and direction  P11_3 SDPWS: the SD slot's 3.3 V (output high = on)
  *   input from outside   P8_7 PWRK and P3_9 VBUS, the deep-standby wake-ups
- * Devices drive RZ input pins with ic705_set_pin().
+ * Devices drive RZ input pins with ic705_set_pin(). P11_4 is SD_CD: low with a
+ * card in, and low without slot power too (its pull-up goes to the slot's
+ * 3.3 V), so a GPIO read of it means something only with SDPWS on.
  */
 #include "qemu/osdep.h"
 #include "qemu/timer.h"
@@ -30,6 +33,7 @@ static struct {
     QEMUTimer *rtc_tick;
     bool p1_latch[2];           /* EEPROM pins P1_0 SCL, P1_1 SDA */
     bool p1_input[2];
+    bool sdpws_latch, sdpws_output;     /* P11_3 */
 } board = { .p1_input = { true, true } };
 
 static qemu_irq gic_in(DeviceState *gic, int id)
@@ -53,6 +57,23 @@ void rza1h_ic705_wlan_irq(int level)
     }
 }
 
+/* sdhi.c: the SD slot has power while P11_3 drives high. */
+static bool sd_slot_powered(void)
+{
+    return board.sdpws_output && board.sdpws_latch;
+}
+
+/* SD_CD on P11_4: high only with slot power and no card. */
+static void sd_cd_pin(void)
+{
+    ic705_set_pin(11, 4, sd_slot_powered() && !rza1h_sdhi_inserted());
+}
+
+static void sd_cd_changed(bool inserted)
+{
+    sd_cd_pin();
+}
+
 /* The EEPROM pins are open drain: low only while an output (PM = 0) with a
  * low latch, and the EEPROM itself may pull SDA low (eeprom.c). */
 static void eeprom_pins_changed(void)
@@ -74,6 +95,9 @@ static void output_changed(int port, int bit, int level)
         rza1h_ic705_wlan_pin(bit, level);
     } else if (port == 3 && (bit == 4 || bit == 5 || bit == 10)) {
         ic705_touch_pin(bit, level);
+    } else if (port == 11 && bit == 3) {
+        board.sdpws_latch = level;
+        sd_cd_pin();
     } else {
         ic705_subcpu_link_pin(port, bit, level);
     }
@@ -84,6 +108,9 @@ static void direction_changed(int port, int bit, int input)
     if (port == 1 && bit <= 1) {
         board.p1_input[bit] = input;
         eeprom_pins_changed();
+    } else if (port == 11 && bit == 3) {
+        board.sdpws_output = !input;
+        sd_cd_pin();
     }
 }
 
@@ -127,6 +154,8 @@ void ic705_board_init(MachineState *machine, ARMCPU *cpu, DeviceState *gic,
     rza1h_gpio_out_hook = output_changed;
     rza1h_gpio_pm_hook = direction_changed;
     rza1h_gpio_pin_hook = ic705_power_pin;
+    rza1h_sdhi_slot_powered = sd_slot_powered;
+    rza1h_sdhi_cd_hook = sd_cd_changed;
     ic705_power_init(cpu);
     ic705_touch_init(OBJECT(machine));
     ic705_panel_input_init(gpio);

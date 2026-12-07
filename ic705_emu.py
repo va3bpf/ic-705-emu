@@ -127,7 +127,8 @@ def make_sd_card(path, size=SD_SIZE):
             card.write(table)
 
 
-def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None, sd=None):
+def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None, sd=None,
+        press=3.0):
     # Main CPU and sub-CPU run side by side over the same virtual time, each at
     # its own speed: the Cortex-A9 at 2^shift ns per instruction, the 16 MHz
     # STM32L0 at 32 times that. quantum_us bounds how far one runs ahead of the
@@ -203,7 +204,7 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None,
                         if standby:
                             gpio = {"path": "/machine/gpio", "property": "pins"}
                             qmp(stream, "qom-set", **gpio, value="8_7=0")  # POWER = PWRK
-                            time.sleep(3)
+                            time.sleep(press)
                             qmp(stream, "qom-set", **gpio, value="8_7=1")
                             print("POWER pressed. Waiting for firmware startup.", flush=True)
                         else:
@@ -336,6 +337,8 @@ def main():
                              "Without IMG, sd.img beside the saved EEPROM (for a .bin, in "
                              "the state directory). A missing image is created as a blank "
                              "4 GiB FAT32 card")
+    parser.add_argument("--press", type=float, default=3.0, metavar="SECONDS",
+                        help="how long to hold POWER to switch the radio on (default 3)")
     args = parser.parse_args()
     # SIGTERM and SIGHUP exit through the normal path, so QEMU is stopped
     # instead of being left running
@@ -377,7 +380,7 @@ def main():
             except BlockingIOError:
                 raise ValueError("This firmware profile is already running.") from None
             return run(args.qemu.resolve(), images, screenshot, args.seconds or 300, args.clock_shift,
-                       args.io_wait, args.quantum, args.vnc, sd)
+                       args.io_wait, args.quantum, args.vnc, sd, args.press)
     except (OSError, ImportError, ValueError, RuntimeError) as error:
         parser.exit(1, f"ic705: {error}\n")
     except KeyboardInterrupt:

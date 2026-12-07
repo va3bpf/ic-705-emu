@@ -31,6 +31,19 @@
  * uses PIO for the card-register reads and DMA ch7 for sectors. SDIO
  * (CMD52/53, SDIO_INFO1) is register storage only.
  *
+ * IC-705 only (rza1h_board_ic705()), what the board around the controller
+ * does, so that code running before the stock firmware (examples/sdhook) is
+ * tested against it:
+ *   - module standby: while STBCR12 stops SDHI0 (MSTP123/MSTP122, bits 3:2,
+ *     both set at reset) the registers read 0 and ignore writes. What the
+ *     real chip returns is not documented; reading 0 is the conservative
+ *     choice: no card, nothing ready.
+ *   - slot power: the card's 3.3 V comes through Q801/Q802 from SDPWS
+ *     (P11_3, high = on; service manual MAIN UNIT 6/8). Without it the card
+ *     does not answer, and SD_CD, pulled up to that same 3.3 V, reads low:
+ *     as if a card were in. ic705/board.c tells this file through
+ *     rza1h_sdhi_slot_powered and mirrors SD_CD onto the P11_4 pin level.
+ *
  * RZA1H_DEBUG=sdhi logs every command, response and block.
  */
 
@@ -43,6 +56,7 @@
 #include "qemu/log.h"
 #include "qemu/module.h"
 #include "qom/object.h"
+#include "system/address-spaces.h"
 
 #include "rz_a1h.h"
 #include "rza1h_debug.h"
@@ -155,6 +169,37 @@ struct RZA1HSdhiState {
     uint64_t commands, blocks;
 };
 
+/* IC-705 board: see the file comment. NULL: the slot always has power. */
+bool (*rza1h_sdhi_slot_powered)(void);
+void (*rza1h_sdhi_cd_hook)(bool inserted);
+static RZA1HSdhiState *sdhi0;
+
+#define STBCR12         0xFCFE0444
+#define STBCR12_SDHI0   0x0C        /* MSTP123, MSTP122 */
+
+static bool sdhi_clocked(void)
+{
+    return !rza1h_board_ic705() ||
+           !(address_space_ldub(&address_space_memory, STBCR12, MEMTXATTRS_UNSPECIFIED,
+                                NULL) & STBCR12_SDHI0);
+}
+
+static bool sdhi_powered(void)
+{
+    return !rza1h_sdhi_slot_powered || rza1h_sdhi_slot_powered();
+}
+
+/* SD_CD low: a card in, or no slot power (the pull-up has nothing to pull to). */
+static bool sdhi_cd_low(RZA1HSdhiState *s)
+{
+    return sdbus_get_inserted(&s->sdbus) || !sdhi_powered();
+}
+
+bool rza1h_sdhi_inserted(void)
+{
+    return sdhi0 && sdbus_get_inserted(&sdhi0->sdbus);
+}
+
 static void sdhi_update_irq(RZA1HSdhiState *s)
 {
     uint16_t i1 = s->info1 & ~s->info1_mask;
@@ -238,7 +283,8 @@ static void sdhi_run_command(RZA1HSdhiState *s)
     bool want_resp;
     SdhiPhase data;
 
-    rlen = sdbus_do_command(&s->sdbus, &req, resp, sizeof(resp));
+    /* an unpowered card answers nothing */
+    rlen = sdhi_powered() ? sdbus_do_command(&s->sdbus, &req, resp, sizeof(resp)) : 0;
     s->commands++;
     want_resp = mode == 0 ? !(idx == 0 || idx == 4 || idx == 15)
                           : mode != CMD_MODE_NO_RESP;
@@ -412,8 +458,11 @@ static void sdhi_soft_reset(RZA1HSdhiState *s)
 static uint64_t sdhi_read(void *opaque, hwaddr offset, unsigned size)
 {
     RZA1HSdhiState *s = RZA1H_SDHI(opaque);
-    bool inserted = sdbus_get_inserted(&s->sdbus);
+    bool inserted = sdhi_cd_low(s);
 
+    if (!sdhi_clocked()) {
+        return 0;               /* module standby */
+    }
     if (offset >= SD_RSP00 && offset < SD_INFO1) {
         return s->rsp[(offset - SD_RSP00) / 2];
     }
@@ -458,6 +507,9 @@ static void sdhi_write(void *opaque, hwaddr offset, uint64_t value, unsigned siz
     RZA1HSdhiState *s = RZA1H_SDHI(opaque);
     uint16_t v = value;
 
+    if (!sdhi_clocked()) {
+        return;                 /* module standby */
+    }
     switch (offset) {
     case SD_CMD:
         if (s->phase != SDHI_IDLE) {
@@ -540,6 +592,9 @@ static void sdhi_set_inserted(DeviceState *dev, bool inserted)
         sdhi_finish(s, false);
     }
     sdhi_update_irq(s);
+    if (rza1h_sdhi_cd_hook) {
+        rza1h_sdhi_cd_hook(inserted);
+    }
 }
 
 static void sdhi_reset(DeviceState *dev)
@@ -566,6 +621,7 @@ static void sdhi_init(Object *obj)
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
     RZA1HSdhiState *s = RZA1H_SDHI(obj);
 
+    sdhi0 = s;                  /* the one instance, SDHI0 */
     memory_region_init_io(&s->iomem, obj, &sdhi_ops, s, TYPE_RZA1H_SDHI, SDHI_SIZE);
     sysbus_init_mmio(sbd, &s->iomem);
     sysbus_init_irq(sbd, &s->irq_cd);

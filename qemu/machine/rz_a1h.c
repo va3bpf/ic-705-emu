@@ -91,13 +91,14 @@ static const struct RzA1hIoRegion rza1h_io_regions[] = {
  * rza1h_init() -- see spibsc.c for why plain
  * memory_region_add_subregion() can't be used for a sub-range of an
  * already-mapped sibling region. */
-static void add_plain_ram_region(MemoryRegion *sysmem, const char *name,
-                                 hwaddr base, hwaddr size)
+static MemoryRegion *add_plain_ram_region(MemoryRegion *sysmem, const char *name,
+                                          hwaddr base, hwaddr size)
 {
     MemoryRegion *mr = g_new(MemoryRegion, 1);
 
     memory_region_init_ram(mr, NULL, name, size, &error_fatal);
     memory_region_add_subregion_overlap(sysmem, base, mr, 0);
+    return mr;
 }
 
 static void rza1h_cpu_reset(void *opaque)
@@ -289,8 +290,17 @@ static void rza1h_init(MachineState *machine)
     sysbus_realize_and_unref(SYS_BUS_DEVICE(l2c), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(l2c), 0, RZA1H_L2C_BASE);
 
-    add_plain_ram_region(sysmem, "rza1h.cpg-main",
-                         RZA1H_CPG_MAIN_BASE, RZA1H_CPG_MAIN_SIZE);
+    {
+        MemoryRegion *cpg = add_plain_ram_region(sysmem, "rza1h.cpg-main",
+                                                 RZA1H_CPG_MAIN_BASE, RZA1H_CPG_MAIN_SIZE);
+
+        /* IC-705: STBCR12 starts with every SDHI module stopped, as on the
+         * chip (the stock firmware writes 0xF0 to start them, 0xFF to stop);
+         * sdhi.c follows its SDHI0 bits. */
+        if (rza1h_board_ic705()) {
+            ((uint8_t *)memory_region_get_ram_ptr(cpg))[0x444] = 0xFF;
+        }
+    }
     add_plain_ram_region(sysmem, "rza1h.cpg-deep-standby",
                          RZA1H_CPG_DEEP_STANDBY_BASE, RZA1H_CPG_DEEP_STANDBY_SIZE);
 
