@@ -47,9 +47,12 @@
 #define STOP_STP         (1u << 0)
 #define STOP_SEC         (1u << 8)
 #define CLK_EN           (1u << 8)
-#define CLK_DIV256       0x40           /* about 260 kHz: identification */
-#define CLK_DIV4         0x01           /* about 17 MHz: transfers */
+/* SD_CLK = P1phi (64 MHz) / divider */
+#define CLK_DIV256       0x40           /* 250 kHz: identification */
+#define CLK_DIV4         0x01           /* 16 MHz: default speed (up to 25 MHz) */
+#define CLK_DIV2         0x00           /* 32 MHz: high speed (up to 50 MHz) */
 #define OPTION_1BIT      (1u << 15)
+#define CMD6_READ        0x1C06         /* extended mode: R1, one 64-byte block in */
 
 #define ACMD(n)          (0x40 | (n))
 
@@ -228,6 +231,48 @@ static int set_clock(uint16_t div)
     return 0;
 }
 
+/* Read @words 32-bit words of the block now coming. */
+static int read_block(uint32_t *p, int words)
+{
+    int r = wait(INFO2_BRE, 1, 500);
+
+    if (!r)
+        for (int i = 0; i < words; i++)
+            *p++ = SD_BUF0;
+    return r;
+}
+
+/* The stock firmware's bus: 4 data lines (ACMD6), then high speed (CMD6
+ * function group 1 = 1) and SD_CLK 32 MHz. Each step that fails leaves the
+ * one before: 1 line, or 16 MHz, which every card takes. */
+static void faster(void)
+{
+    uint32_t status[16];
+    int r;
+
+    if (command(55, rca << 16, 0) || command(ACMD(6), 2, 0))
+        return;
+    SD_OPTION &= ~OPTION_1BIT;
+
+    if (!sdhc)
+        return;                         /* CMD6 is SD 1.10 on; SDSC may lack it */
+    SD_SIZE = 64;                       /* the switch status: 512 bits */
+    r = command(CMD6_READ, 0x80FFFFF1u, 1);
+    if (!r)
+        r = read_block(status, 16);
+    if (!r)
+        r = wait(INFO1_ACCESS_END, 0, 500);
+    SD_SIZE = 512;
+    if (r) {
+        SD_STOP = STOP_STP;
+        SD_STOP = 0;
+        return;
+    }
+    /* bits 379:376, the function group 1 now selected: low nibble of byte 16 */
+    if ((((const uint8_t *)status)[16] & 0x0F) == 1)
+        set_clock(CLK_DIV2);
+}
+
 int sd_init(void)
 {
     uint32_t t0, ocr = 0;
@@ -265,7 +310,10 @@ int sd_init(void)
         return r;
     if (!sdhc && (r = command(16, 512, 0)))     /* SET_BLOCKLEN */
         return r;
-    return set_clock(CLK_DIV4);
+    if ((r = set_clock(CLK_DIV4)))
+        return r;
+    faster();
+    return 0;
 }
 
 int sd_read(uint32_t sector, uint32_t count, void *buffer)
@@ -283,11 +331,8 @@ int sd_read(uint32_t sector, uint32_t count, void *buffer)
             SD_SECCNT = n;
         }
         r = command(n == 1 ? 17 : 18, sdhc ? sector : sector * 512, 1);
-        for (uint32_t b = 0; !r && b < n; b++) {
-            if (!(r = wait(INFO2_BRE, 1, 500)))
-                for (int i = 0; i < 128; i++)
-                    *p++ = SD_BUF0;
-        }
+        for (uint32_t b = 0; !r && b < n; b++, p += 128)
+            r = read_block(p, 128);
         if (!r)
             r = wait(INFO1_ACCESS_END, 0, 500);
         if (r) {
