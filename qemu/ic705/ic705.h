@@ -73,6 +73,12 @@ bool ic705_i2c_write_cycle(int channel);
 /* adc.c: RZ/A1H ADC as the IC-705 uses it (QOM "vals", RZA1H_ADC_VALS) */
 #define TYPE_IC705_ADC "ic705-adc"
 
+/* usbf.c: RZ/A1H USB0 in function mode at 0xE8010000, and the USB host
+ * behind the IC-705's socket and hub (chardev "usbcdc", QOM "cable") */
+#define TYPE_IC705_USBF "ic705-usbf"
+void ic705_create_usbf(DeviceState *gic);
+void ic705_usbf_hub_power(bool on);             /* UPWS, P7_13 */
+
 /* power.c: deep standby and its PWRK / VBUS wake-ups */
 void ic705_power_init(ARMCPU *cpu);
 void ic705_power_pin(int port, int bit, int level);

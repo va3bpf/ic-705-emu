@@ -1,12 +1,15 @@
-"""Copy files into the root directory of an SD card image for the emulator.
+"""Copy files onto an SD card image for the emulator: into the root
+directory, or into a directory of the root.
 
     python3 sdcard.py card.img app/app.bin=BOOT.BIN [more files ...]
+    python3 sdcard.py card.img app/app.bin=IC-705/BOOT.BIN
 
 A missing image is created first: a blank FAT32 card made by ic705_emu.py
 (--size MiB, a power of two, default 64). The image must hold a FAT32 file
 system in its first MBR partition, as ic705_emu.py and SD card makers format
 it. NAME is the 8.3 name on the card (default: the file's own name in upper
-case); a file of that name is replaced. No loop mount or root is needed.
+case), or DIR/NAME for a file in a directory of the root, made if missing;
+a file of that name is replaced. No loop mount or root is needed.
 """
 
 import argparse
@@ -83,10 +86,35 @@ class Fat32:
             self.set(a, b)
         return free
 
-    def put(self, name83, data, when):
+    def find_dir(self, name83):
+        """The first cluster of directory name83 in the root, or None."""
+        for c in self.chain(self.root):
+            block = self.read(self.cluster_lba(c), self.spc)
+            for off in range(0, self.spc * 512, 32):
+                if block[off] == 0x00:
+                    return None
+                if block[off:off + 11] == name83 and block[off + 11] & 0x10:
+                    return struct.unpack_from("<H", block, off + 20)[0] << 16 |                         struct.unpack_from("<H", block, off + 26)[0]
+        return None
+
+    def mkdir(self, name83, when):
+        """Directory name83 in the root, made with "." and ".." if missing;
+        its first cluster."""
+        found = self.find_dir(name83)
+        if found is not None:
+            return found
+        c = self.allocate(1)[0]
+        block = bytearray(self.spc * 512)
+        block[0:32] = dir_entry(b".          ", 0x10, c, 0, when)
+        block[32:64] = dir_entry(b"..         ", 0x10, 0, 0, when)
+        self.write(self.cluster_lba(c), bytes(block))
+        self.put(name83, b"", when, entry=dir_entry(name83, 0x10, c, 0, when))
+        return c
+
+    def put(self, name83, data, when, directory=None, entry=None):
         size = self.spc * 512
         match = free = None             # (cluster, offset) of a directory entry
-        for c in self.chain(self.root):
+        for c in self.chain(directory or self.root):
             block = self.read(self.cluster_lba(c), self.spc)
             for off in range(0, size, 32):
                 first = block[off]
@@ -105,21 +133,18 @@ class Fat32:
             break
         slot = match or free
         if slot is None:                # the root directory is full: grow it
-            last = list(self.chain(self.root))[-1]
+            last = list(self.chain(directory or self.root))[-1]
             new = self.allocate(1)[0]
             self.set(last, new)
             self.write(self.cluster_lba(new), bytes(size))
             slot = (new, 0)
 
-        clusters = self.allocate(-(-len(data) // size)) if data else []
-        for i, c in enumerate(clusters):
-            chunk = data[i * size:(i + 1) * size]
-            self.write(self.cluster_lba(c), chunk + bytes(-len(chunk) % 512))
-        first = clusters[0] if clusters else 0
-        date = (when.year - 1980) << 9 | when.month << 5 | when.day
-        time = when.hour << 11 | when.minute << 5 | when.second // 2
-        entry = struct.pack("<11sBBBHHHHHHHI", name83, 0x20, 0, 0, time, date, date,
-                            first >> 16, time, date, first & 0xFFFF, len(data))
+        if entry is None:
+            clusters = self.allocate(-(-len(data) // size)) if data else []
+            for i, c in enumerate(clusters):
+                chunk = data[i * size:(i + 1) * size]
+                self.write(self.cluster_lba(c), chunk + bytes(-len(chunk) % 512))
+            entry = dir_entry(name83, 0x20, clusters[0] if clusters else 0, len(data), when)
         c, off = slot
         block = bytearray(self.read(self.cluster_lba(c), self.spc))
         block[off:off + 32] = entry
@@ -136,6 +161,13 @@ class Fat32:
         if info[0:4] == b"RRaA":        # free count and next free: unknown now
             info[488:496] = b"\xff" * 8
             self.write(self.info_lba, bytes(info))
+
+
+def dir_entry(name83, attr, first, size, when):
+    date = (when.year - 1980) << 9 | when.month << 5 | when.day
+    time = when.hour << 11 | when.minute << 5 | when.second // 2
+    return struct.pack("<11sBBBHHHHHHHI", name83, attr, 0, 0, time, date, date,
+                       first >> 16, time, date, first & 0xFFFF, size)
 
 
 def name83(name):
@@ -161,10 +193,14 @@ def main():
         with args.image.open("r+b") as f:
             card = Fat32(f)
             for item in args.files:
-                path, _, name = item.partition("=")
+                path, _, target = item.partition("=")
+                target = (target or Path(path).name).upper()
                 data = Path(path).read_bytes()
-                card.put(name83(name or Path(path).name), data, datetime.datetime.now())
-                print(f"{path} -> {(name or Path(path).name).upper()}, {len(data)} bytes")
+                now = datetime.datetime.now()
+                folder, _, name = target.rpartition("/")
+                directory = card.mkdir(name83(folder), now) if folder else None
+                card.put(name83(name), data, now, directory)
+                print(f"{path} -> {target}, {len(data)} bytes")
             card.flush()
     except (OSError, ValueError) as error:
         sys.exit(f"sdcard: {error}")

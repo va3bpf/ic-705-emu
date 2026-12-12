@@ -77,6 +77,17 @@ def serial_args(vnc, screenshot):
             "-serial", "chardev:log", "-serial", "chardev:log"]
 
 
+def usb_args(port):
+    """The radio's USB socket: with a port, a host is plugged in and the first
+    USB serial port the radio offers is on TCP port PORT (qemu/ic705/usbf.c)."""
+    if port is None:
+        return []
+    return ["-chardev", f"socket,id=usbcdc,host=127.0.0.1,port={port},server=on,wait=off"]
+
+
+USB_PORT = None
+
+
 SD_SIZE = 4 << 30                       # SDHC; QEMU's sd-card wants a power of two
 SD_START = 8192                         # partition start, as SD cards ship (4 MiB)
 
@@ -167,7 +178,7 @@ def run(qemu, images, screenshot, seconds, shift, io_wait, quantum_us, vnc=None,
         if vnc is not None and not screenshot:
             # control port for ic705_panel.py's front panel (keys, knobs, dial, POWER)
             command += ["-qmp", f"tcp:127.0.0.1:{4400 + vnc},server=on,wait=off"]
-        command += sd_args(sd)
+        command += sd_args(sd) + usb_args(USB_PORT)
         with subprocess.Popen(command, env=env) as process:
             try:
                 with socket.socket(socket.AF_UNIX) as connection:
@@ -280,6 +291,7 @@ def run_image(qemu, image, screenshot, seconds, vnc=None, sub_images=None,
             else "gtk,zoom-to-fit=on",
             *serial_args(vnc, screenshot), "-monitor", "none", *icount,
             "-qmp", f"unix:{monitor},server=on,wait=off", *sd_args(sd),
+            *usb_args(USB_PORT),
         ]
         if vnc is not None and not screenshot:
             command += ["-qmp", f"tcp:127.0.0.1:{4400 + vnc},server=on,wait=off"]
@@ -339,7 +351,14 @@ def main():
                              "4 GiB FAT32 card")
     parser.add_argument("--press", type=float, default=3.0, metavar="SECONDS",
                         help="how long to hold POWER to switch the radio on (default 3)")
+    parser.add_argument("--usb", type=int, metavar="PORT",
+                        help="plug a computer into the USB socket: the radio's first USB "
+                             "serial port on TCP port PORT of 127.0.0.1 (nc 127.0.0.1 PORT). "
+                             "RZA1H_USB_CABLE=0 leaves the cable out at power-on; QOM "
+                             "/machine/usbf cable plugs it later")
     args = parser.parse_args()
+    global USB_PORT
+    USB_PORT = args.usb
     # SIGTERM and SIGHUP exit through the normal path, so QEMU is stopped
     # instead of being left running
     signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))

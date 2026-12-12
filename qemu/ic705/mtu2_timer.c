@@ -6,7 +6,11 @@
  * Each channel has a 16-bit up-counter TCNT clocked by P0phi (32 MHz) through
  * the TCR.TPSC prescaler while its TSTR.CST bit is set; TGRA..TGRD compare
  * registers (two on channels 1 and 2); a status register TSR and an
- * interrupt enable register TIER. Modelled:
+ * interrupt enable register TIER. Channel 0 also has TGRE and TGRF, with
+ * their flags in TSR2 bits 0..1: the firmware uses all six of channel 0's
+ * compare registers as polled software timers (TGRx = TCNT + delta, then
+ * wait for the flag), FM receive among them. Their
+ * interrupts TGI0E/TGI0F are not wired; nothing enables them. Modelled:
  *
  *  - compare match: TCNT reaching TGRx sets TSR.TGFx;
  *  - counter clear on the compare match chosen by TCR.CCLR: TCNT then
@@ -56,8 +60,11 @@ static const struct Mtu2Layout {
     int ntgr;
     int cst;                            /* bit in TSTR */
     int gic_tgia, gic_tciv;             /* TGIxA (B, C, D follow) and TCIxV */
+    uint16_t tsr2, tgr2[2];             /* channel 0: TSR2, TGRE and TGRF */
+    int ntgr2;
 } layout[MTU2_CHANNELS] = {
-    { 0x300, 0x301, 0x304, 0x305, 0x306, { 0x308, 0x30A, 0x30C, 0x30E }, 4, 0, 139, 143 },
+    { 0x300, 0x301, 0x304, 0x305, 0x306, { 0x308, 0x30A, 0x30C, 0x30E }, 4, 0, 139, 143,
+      0x325, { 0x320, 0x322 }, 2 },
     { 0x380, 0x381, 0x384, 0x385, 0x386, { 0x388, 0x38A },               2, 1, 146, 148 },
     { 0x000, 0x001, 0x004, 0x005, 0x006, { 0x008, 0x00A },               2, 2, 150, 152 },
     { 0x200, 0x202, 0x208, 0x22C, 0x210, { 0x218, 0x21A, 0x224, 0x226 }, 4, 6, 154, 158 },
@@ -176,6 +183,22 @@ static uint16_t count_now(Mtu2Channel *c, int64_t now)
     return count_after(c->base_count, (now - c->base_ns) / tick_ns(c), clear_point(c));
 }
 
+/* TSR or TSR2 flag for compare match @i: TGRA..TGRD set TSR bits 0..3;
+ * channel 0's TGRE and TGRF (i = 4, 5) set TSR2 bits 0..1. */
+static void set_compare_flag(Mtu2Channel *c, int i)
+{
+    if (i < c->l->ntgr) {
+        c->mtu->reg[c->l->tsr] |= BIT(i);
+    } else {
+        c->mtu->reg[c->l->tsr2] |= BIT(i - c->l->ntgr);
+    }
+}
+
+static uint16_t tgr_value(Mtu2Channel *c, int i)
+{
+    return get16(c->mtu, i < c->l->ntgr ? c->l->tgr[i] : c->l->tgr2[i - c->l->ntgr]);
+}
+
 /* Set the flags of every event passed up to @now and move the base there. */
 static void catch_up(Mtu2Channel *c, int64_t now)
 {
@@ -187,10 +210,10 @@ static void catch_up(Mtu2Channel *c, int64_t now)
         return;
     }
     top = clear_point(c);
-    for (int i = 0; i < c->l->ntgr; i++) {
-        d = ticks_until(c->base_count, get16(s, c->l->tgr[i]), top);
+    for (int i = 0; i < c->l->ntgr + c->l->ntgr2; i++) {
+        d = ticks_until(c->base_count, tgr_value(c, i), top);
         if (d && d <= n) {
-            s->reg[c->l->tsr] |= BIT(i);
+            set_compare_flag(c, i);
         }
     }
     d = ticks_until_overflow(c->base_count, top);
@@ -270,7 +293,7 @@ static Mtu2Channel *tcnt_channel(Mtu2State *s, hwaddr off)
 static Mtu2Channel *tsr_channel(Mtu2State *s, hwaddr off)
 {
     for (int i = 0; i < MTU2_CHANNELS; i++) {
-        if (off == s->ch[i].l->tsr) {
+        if (off == s->ch[i].l->tsr || (s->ch[i].l->ntgr2 && off == s->ch[i].l->tsr2)) {
             return &s->ch[i];
         }
     }
@@ -413,7 +436,13 @@ static void mtu2_reset(DeviceState *dev)
         for (int t = 0; t < c->l->ntgr; t++) {
             set16(s, c->l->tgr[t], 0xFFFF);
         }
+        for (int t = 0; t < c->l->ntgr2; t++) {
+            set16(s, c->l->tgr2[t], 0xFFFF);
+        }
         s->reg[c->l->tsr] = TSR_FIXED;
+        if (c->l->ntgr2) {
+            s->reg[c->l->tsr2] = TSR_FIXED;
+        }
         c->base_count = 0;
         c->base_ns = now;
         timer_del(c->timer);

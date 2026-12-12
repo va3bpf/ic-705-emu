@@ -164,6 +164,9 @@ the POWER LED and the POWER key:
 
 - it brings the LCD up as the stock firmware does (`app/lcd.c`), and shows
   its uptime and how many frames the sub-CPU acknowledged;
+- the backlight follows the light sensor (PHOTOL, AN0) as the stock
+  automatic backlight does: brighter within about a second, darker over
+  ten to twenty seconds (`docs/ic705/IO_MAP.md`, Automatic backlight);
 - the POWER LED stays on while it runs, as with the stock firmware (a
   blinking LED there means sleep);
 - holding POWER for 1 s switches off as the stock firmware does: backlight

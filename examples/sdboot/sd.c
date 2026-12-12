@@ -42,6 +42,7 @@
 #define INFO1_CARD_IN    (1u << 5)      /* SD_CD: a card is in the slot */
 #define INFO2_ERRORS     0x807Fu        /* ERR0..ERR6, illegal access */
 #define INFO2_BRE        (1u << 8)
+#define INFO2_BWE        (1u << 9)
 #define INFO2_SCLKDIVEN  (1u << 13)     /* the clock may be changed */
 #define INFO2_CBSY       (1u << 14)
 #define STOP_STP         (1u << 0)
@@ -77,6 +78,17 @@ static void start(void)
     SD_OPTION |= OPTION_1BIT;           /* one data line is enough for a loader */
     SD_SIZE = 512;
     started = 1;
+}
+
+/* Take SDHI0 over as examples/sdhook leaves it for the program it starts:
+ * clocked, set up, the card detected. sd_init() then skips the controller
+ * reset and its card-detect wait (SD_OPTION.CTOP, 262 ms). The bus goes back
+ * to one data line until sd_init() has the card switched to four again. */
+void sd_adopt(void)
+{
+    started = 1;
+    SD_OPTION |= OPTION_1BIT;
+    SD_SIZE = 512;
 }
 
 /* Leave SDHI0 as reset left it, for whatever runs next (the stock firmware's
@@ -352,6 +364,69 @@ int sd_read(uint32_t sector, uint32_t count, void *buffer)
             SD_STOP = 0;
             return r;
         }
+        sector += n;
+        count -= n;
+    }
+    return 0;
+}
+
+/* Write the 128 words of one block when the controller asks for them. */
+static int write_block(const uint32_t *p)
+{
+    int r = wait(INFO2_BWE, 1, 500);
+
+    if (!r)
+        for (int i = 0; i < 128; i++)
+            SD_BUF0 = *p++;
+    return r;
+}
+
+/* After a write: until the card has programmed the data and is back in the
+ * transfer state (CMD13 SEND_STATUS: READY_FOR_DATA, CURRENT_STATE 4). */
+static int card_ready(uint32_t ms)
+{
+    uint32_t t0 = ticks();
+
+    for (;;) {
+        int r = command(13, rca << 16, 0);
+        uint32_t s = response();
+
+        if (!r && (s & 0x100) && (s >> 9 & 0xF) == 4)
+            return 0;
+        if (!r && (s & 0xFDF90000u))    /* error bits of the card status */
+            return E_CARD;
+        if (expired(t0, ms))
+            return E_TIMEOUT;
+    }
+}
+
+int sd_write(uint32_t sector, uint32_t count, const void *buffer)
+{
+    const uint32_t *p = buffer;
+
+    while (count) {
+        uint32_t n = count > 128 ? 128 : count;
+        int r;
+
+        if (n == 1) {
+            SD_STOP = 0;
+        } else {
+            SD_STOP = STOP_SEC;         /* auto CMD12 after SD_SECCNT blocks */
+            SD_SECCNT = n;
+        }
+        r = command(n == 1 ? 24 : 25, sdhc ? sector : sector * 512, 1);
+        for (uint32_t b = 0; !r && b < n; b++, p += 128)
+            r = write_block(p);
+        if (!r)
+            r = wait(INFO1_ACCESS_END, 0, 2000);
+        if (r) {
+            SD_STOP = STOP_STP;
+            SD_STOP = 0;
+            card_ready(1000);
+            return r;
+        }
+        if ((r = card_ready(1000)))
+            return r;
         sector += n;
         count -= n;
     }

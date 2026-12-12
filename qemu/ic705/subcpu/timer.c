@@ -23,6 +23,7 @@
  */
 #include "qemu/osdep.h"
 #include "subcpu.h"
+#include "hw/arm/rza1h_debug.h"
 
 #define CR1_CEN     BIT(0)
 #define CR1_OPM     BIT(3)
@@ -210,6 +211,10 @@ void sub_timer_write(SubTimer *t, hwaddr off, uint32_t v)
         t->arr = v & 0xFFFF;
         break;
     case 0x34: case 0x38: case 0x3C: case 0x40:
+        if (t->number == 2 && off == 0x34 && t->ccr[0] != (v & 0xFFFF)) {
+            rza1h_debug("backlight", "TIM2 CCR1 %u -> %u (of %u)",
+                        t->ccr[0], (unsigned)(v & 0xFFFF), t->arr + 1);
+        }
         t->ccr[(off - 0x34) / 4] = v & 0xFFFF;
         break;
     }
@@ -248,7 +253,8 @@ void sub_timer_init(STM32L0State *s)
 
 /* The LCD backlight: TIM2 channel 1 on PA15 (alternate function), its duty
  * the brightness the main CPU sends (CCR1; 0 is dark). 0 unless the timer
- * runs, the channel's output is on and the pin is the timer's. */
+ * runs, the channel's output is on and the pin is the timer's.
+ * RZA1H_DEBUG=backlight logs each new CCR1. */
 uint32_t stm32l0_backlight(STM32L0State *s)
 {
     SubTimer *t = &s->tim[0];           /* TIM2 */

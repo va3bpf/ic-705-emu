@@ -17,6 +17,7 @@ arm_common_ss.add(when: 'CONFIG_RZA1H', if_true: files(
   'spi_flash.c',
   'subcpu_link.c',
   'touch.c',
+  'usbf.c',
   'wlan.c',
   'subcpu/adc.c',
   'subcpu/dma.c',

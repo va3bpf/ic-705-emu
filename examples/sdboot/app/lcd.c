@@ -16,12 +16,33 @@
  * DISP (service manual p80, J71 pin 6). P8_15 is LCD_PWS, the display
  * unit's supply switch (J71 pin 26): high while the stock firmware runs.
  *
- * The backlight belongs to the sub-CPU (TIM2 CH1 on its PA15, BKLV). The
- * stock firmware sets its level with a register write over the SCIF3 link:
- * "fc 01 <PWM bits 7:0> <0x04 | PWM bit 8> fe", first 0x7E, out of 416.
- * After a switch-off the sub-CPU has stopped that PWM: the stock firmware
- * first sends the power-on frames in sub_power_on() (traced in the emulator
- * running Icom's sub-CPU firmware; "fb a3 a3 fe" starts TIM2). */
+ * The backlight belongs to the sub-CPU (TIM2 CH1 on its PA15, BKLV), set
+ * through its register block over the SCIF3 link (sub_write() below). After
+ * a switch-off the sub-CPU has stopped that PWM: the stock firmware first
+ * sends the power-on frames in sub_power_on() (traced in the emulator
+ * running Icom's sub-CPU firmware; "fb a3 a3 fe" starts TIM2).
+ *
+ * The sub-CPU's register block, "fc <first> <values...> fe" (its handler at
+ * 0x08003a80 in the sub-CPU image; a value of 0xF0 or more goes as
+ * "ff <low nibble>"):
+ *
+ *   0, 1    backlight: TIM2 CCR1, big-endian, out of 416
+ *   2       outputs: bit 0 RX LED (PA11), 1 TX LED (PA12), 2 TEMP_PWS (PB2,
+ *           the thermistor's supply), 3 BT_TEST (PH0), 4 BTHOP (PH1, the
+ *           Bluetooth module's power). The stock firmware keeps it at 0x04
+ *   3..10   frequency in BCD (6..10) and the duplex shift (3..5); the
+ *           sub-CPU picks the band from it
+ *   11..13  requests for data back (ADC readings, status), one bit each
+ *   14..21  the thresholds of the front-panel key ladders: four pairs,
+ *           ADC value (8 bits) from..to for keys 4, 3, 2, 1
+ *
+ * The automatic backlight is the stock firmware's too (main image
+ * 0x20061bfc): the light sensor PHOTOL on AN0, its 10-bit reading through
+ * 0 50 800 1023 -> 0 400 1150 3000, filtered (up fast, down slowly), then
+ * 0..3000 -> 25..768, at most 415, on the PWM steps of its curve; a step
+ * every 0.1 s. 25 and 768 are the defaults of a calibration pair the stock
+ * firmware keeps in its settings. The stock firmware starts the filter from
+ * its manual level; this program from the first reading. */
 #include <stdint.h>
 #include "lcd.h"
 
@@ -30,7 +51,9 @@
 #define REG32(a) (*(volatile uint32_t *)(a))
 
 /* module stop and bus requests */
+#define STBCR3      REG8(0xFCFE0420)        /* bit 1: cleared with the ADC's */
 #define STBCR4      REG8(0xFCFE0424)        /* bit 4: SCIF3 */
+#define STBCR6      REG8(0xFCFE042C)        /* bit 7: ADC */
 #define STBCR9      REG8(0xFCFE0438)        /* bit 1: VDC50 */
 #define STBREQ2     REG8(0xFCFE0034)        /* bit 5: VDC50 bus stop request */
 #define STBACK2     REG8(0xFCFE0044)
@@ -68,6 +91,14 @@
 #define SCSPTR      REG16(SCIF3 + 0x20)
 #define SCFSR_TEND  (1u << 6)
 #define SCFSR_TDFE  (1u << 5)
+
+/* A/D converter */
+#define ADDRA       REG16(0xE8005800)       /* AN0, 10 bits in 15:6 */
+#define ADCSR       REG16(0xE8005860)
+#define ADCSR_ADF   (1u << 15)
+#define ADCSR_ADST  (1u << 13)
+#define ADCSR_CKS2  (2u << 6)               /* the stock firmware's clock select */
+#define PHOTOL      (1u << 8)               /* P1_8: AN0, the light sensor */
 
 #define VDC5(off)   REG32(0xFCFF7400 + (off) - 0x7400)  /* offsets as in the trace */
 #define PANEL_CLK   REG16(0xFCFF7A98)
@@ -170,12 +201,16 @@ static void sub_frame(const uint8_t *b, int n)
     ok &= wait_scack(0);
     pins_function(5, SCTXD, 5);
     SCFSR = SCFSR & ~(SCFSR_TEND | SCFSR_TDFE);
-    for (int i = 0; i < n; i++)
-        SCFTDR = b[i];
-    SCSCR = 0x20;                           /* TE */
     {
         uint32_t t0 = lcd_ticks();
+        int i = 0;
 
+        for (; i < n && i < 16; i++)        /* the FIFO holds 16 */
+            SCFTDR = b[i];
+        SCSCR = 0x20;                       /* TE */
+        while (i < n && lcd_ticks() - t0 < 10 * TICKS_PER_MS)
+            if ((SCFDR >> 8 & 0x1F) < 16)
+                SCFTDR = b[i++];
         while ((SCFDR >> 8 & 0x1F) && lcd_ticks() - t0 < 10 * TICKS_PER_MS)
             ;
         while (!(SCFSR & SCFSR_TEND) && lcd_ticks() - t0 < 10 * TICKS_PER_MS)
@@ -192,29 +227,154 @@ static void sub_frame(const uint8_t *b, int n)
     wait_ms(2);                             /* it handles the frame and re-arms */
 }
 
+/* Registers @first.. of the sub-CPU's block (see the top of this file). */
+static void sub_write(unsigned first, const uint8_t *v, int n)
+{
+    uint8_t f[2 + 2 * 22 + 1];
+    int len = 0;
+
+    f[len++] = 0xFC;
+    f[len++] = first;
+    for (int i = 0; i < n; i++) {
+        if (v[i] >= 0xF0) {                 /* not to be taken for fb..fe */
+            f[len++] = 0xFF;
+            f[len++] = v[i] & 0x0F;
+        } else {
+            f[len++] = v[i];
+        }
+    }
+    f[len++] = 0xFE;
+    sub_frame(f, len);
+}
+
+static void sub_command(uint8_t c)
+{
+    const uint8_t f[] = { 0xFB, c, c, 0xFE };
+
+    sub_frame(f, sizeof f);
+}
+
 /* What the stock firmware sends the sub-CPU at power-on, in its order, before
- * the first backlight level. Left out: a block write of registers 0..0x17
- * whose meaning is not known. */
+ * the first backlight level. */
 static void sub_power_on(void)
 {
-    static const uint8_t frames[][4] = {
-        { 0xFB, 0xA4, 0xA4, 0xFE },
-        { 0xFC, 0x02, 0x04, 0xFE },
-        { 0xFC, 0x0C, 0x3F, 0xFE },
-        { 0xFB, 0xA3, 0xA3, 0xFE },         /* backlight PWM (TIM2) on */
-        { 0xFB, 0xA1, 0xA1, 0xFE },
-        { 0xFC, 0x02, 0x04, 0xFE },
+    /* registers 0..21: backlight and outputs off, no frequency, requests for
+     * every reading, the key-ladder thresholds */
+    static const uint8_t block[22] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x0C, 0x3F, 0x03,
+        0xE6, 0xCC, 0xB9, 0x8D, 0x74, 0x48, 0x35, 0x19,
     };
+    static const uint8_t temp_pws = 0x04, readings = 0x3F;
 
-    for (unsigned i = 0; i < sizeof frames / sizeof frames[0]; i++)
-        sub_frame(frames[i], 4);
+    sub_command(0xA4);
+    sub_write(2, &temp_pws, 1);
+    sub_write(12, &readings, 1);
+    sub_command(0xA3);                      /* backlight PWM (TIM2) on */
+    sub_command(0xA1);
+    sub_write(2, &temp_pws, 1);
+    sub_write(0, block, sizeof block);
 }
+
+static unsigned backlight = ~0u;
 
 void lcd_backlight(unsigned level)
 {
-    uint8_t f[] = { 0xFC, 0x01, level & 0xFF, 0x04 | (level >> 8 & 1), 0xFE };
+    uint8_t v[3];
 
-    sub_frame(f, sizeof f);
+    if (level > 416)
+        level = 416;
+    v[0] = level >> 8;                      /* registers 0, 1: TIM2 CCR1 */
+    v[1] = level;
+    v[2] = 0x04;                            /* register 2: TEMP_PWS on, LEDs off */
+    sub_write(0, v, 3);
+    backlight = level;
+}
+
+unsigned lcd_backlight_level(void)
+{
+    return backlight;
+}
+
+/* ---- automatic backlight, as the stock firmware ---- */
+
+static void adc_init(void)
+{
+    static int ready;
+
+    if (ready)
+        return;
+    STBCR3 &= ~0x02;                        /* as the stock firmware */
+    STBCR6 &= ~0x80;                        /* ADC clock on */
+    (void)STBCR6;
+    wait_ms(1);
+    PIPC(1) &= ~PHOTOL;                     /* P1_8 analog: function 1, PMC */
+    PFC(1) &= ~PHOTOL;
+    PFCE(1) &= ~PHOTOL;
+    PFCAE(1) &= ~PHOTOL;
+    PMC(1) |= PHOTOL;
+    ADCSR = 0;
+    ready = 1;
+}
+
+/* PHOTOL, 0..1023: more light, higher */
+unsigned lcd_light(void)
+{
+    unsigned v;
+
+    adc_init();
+    ADCSR = ADCSR_ADST | ADCSR_CKS2;        /* single conversion of AN0 */
+    for (uint32_t t0 = lcd_ticks(); !(ADCSR & ADCSR_ADF);)
+        if (lcd_ticks() - t0 > TICKS_PER_MS)
+            break;
+    v = ADDRA >> 6;
+    ADCSR = 0;                              /* ADF off */
+    return v;
+}
+
+/* y at @x on the line through the points (xs[i], ys[i]) */
+static unsigned interpolate(unsigned x, const uint16_t *xs, const uint16_t *ys, int n)
+{
+    if (x <= xs[0])
+        return ys[0];
+    for (int i = 1; i < n; i++)
+        if (x <= xs[i])
+            return ys[i - 1] + (x - xs[i - 1]) * (ys[i] - ys[i - 1]) / (xs[i] - xs[i - 1]);
+    return ys[n - 1];
+}
+
+/* The stock firmware's backlight curve has 256 steps: 1..128, then every
+ * second value to 316, then every third to 415. A level goes up to the next
+ * step. */
+static unsigned curve_step(unsigned p)
+{
+    if (p <= 128)
+        return p ? p : 1;
+    if (p <= 316)
+        return (p + 1) & ~1u;
+    return 316 + (p - 316 + 2) / 3 * 3;
+}
+
+static unsigned ambient;                    /* 0..3000, filtered */
+
+void lcd_auto_backlight(int first)
+{
+    static const uint16_t sensor[] = { 0, 50, 800, 1023 };
+    static const uint16_t light[] = { 0, 400, 1150, 3000 };
+    static const uint16_t span[] = { 0, 3000 }, pwm[] = { 25, 768 };
+    unsigned now = interpolate(lcd_light(), sensor, light, 4), level;
+
+    if (first) {
+        ambient = now;
+    } else if (now > ambient) {             /* brighter: k = 97/1024, rounded up */
+        ambient = ((((now << 6) * 97 + (ambient << 6) * (1024 - 97)) >> 10) + 63) >> 6;
+    } else {                                /* darker: k = 10/1024 */
+        ambient = (((now << 6) * 10 + (ambient << 6) * (1024 - 10)) >> 10) >> 6;
+    }
+    level = interpolate(ambient, span, pwm, 2);
+    level = curve_step(level > 415 ? 415 : level);
+    if (level != backlight)
+        lcd_backlight(level);
 }
 
 /* ---- VDC5 ---- */
@@ -333,14 +493,18 @@ void lcd_on(const void *fb)
 
     sub_power_on();
     wait_ms(200);                           /* about 11 frames, as the stock firmware */
-    lcd_backlight(0x7E);
+    lcd_auto_backlight(1);
 }
 
 /* As the stock "LCD close": backlight off, plane off, pins back to GPIO,
  * panel enable low. PWRS stays as it is. */
 void lcd_off(void)
 {
-    lcd_backlight(0);
+    static const uint8_t off[3] = { 0, 0, 0 };  /* backlight 0, outputs off */
+
+    sub_write(0, off, 3);
+    sub_command(0xA3);                      /* as the stock firmware at power off */
+    backlight = 0;
     VDC5(0x7704) = 0;
     VDC5(0x7720) = 0;
     VDC5(0x7700) = 0x111;

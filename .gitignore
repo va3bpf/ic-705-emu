@@ -13,3 +13,6 @@ __pycache__/
 
 # Documentation images
 !docs/images/*.png
+
+# build output
+build/

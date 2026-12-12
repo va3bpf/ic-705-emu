@@ -61,6 +61,7 @@ void say_colour(uint16_t rgb565);
 enum {
     E_NOCARD = -1, E_TIMEOUT = -2, E_CARD = -3, E_BUSY = -4, E_UNUSABLE = -5,
     E_NOFS = -6, E_FAT12 = -7, E_NOFILE = -8, E_TOOBIG = -9, E_CHAIN = -10, E_EMPTY = -11,
+    E_FULL = -12, E_DIRFULL = -13, E_VERIFY = -14,
 };
 
 /* sd.c: SD/SDHC card on SDHI0, polled PIO */
@@ -68,7 +69,9 @@ void sd_board_on(void);                 /* slot power, module clock, pins */
 int sd_card_present(void);
 int sd_init(void);
 int sd_read(uint32_t sector, uint32_t count, void *buffer);   /* buffer 4-byte aligned */
+int sd_write(uint32_t sector, uint32_t count, const void *buffer);
 int sd_is_sdhc(void);
+void sd_adopt(void);                    /* SDHI0 as examples/sdhook left it */
 void sd_stop(void);                     /* the controller back into reset */
 
 /* fat.c: read-only FAT16/FAT32, root directory only */
@@ -79,5 +82,13 @@ int fat_find_in(uint32_t dir, const char *name, int want_dir, uint32_t *cluster,
 int fat_load(uint32_t cluster, uint32_t size, uint8_t *dest, uint32_t room);
 void fat_list(void);                    /* print the root directory's files */
 const char *fat_type(void);
+#ifdef FAT_WRITE
+/* Replace or create file @name in directory @dir (0: the root); @date and
+ * @time in the FAT format. @data 4-byte aligned. */
+int fat_write(uint32_t dir, const char *name, const uint8_t *data, uint32_t size,
+              uint16_t date, uint16_t time);
+int fat_dir(uint32_t dir, void (*fn)(const char *name, uint32_t size, int is_dir, void *ctx),
+            void *ctx);
+#endif
 
 #endif

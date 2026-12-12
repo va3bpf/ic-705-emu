@@ -519,6 +519,9 @@ static void rza1h_gpio_write(void *opaque, hwaddr offset, uint64_t value,
     if (port == 2) {
         gpio_p2_update(s);
     }
+    if (port == 6 && s->p[6] != latch_was) {   /* the port-6 serial chain, bit by bit */
+        rza1h_debug("gpio6", "P6=%04x", s->p[6]);
+    }
     if (port == 10 && group != G_PPR) {
         rza1h_debug("gpio10", "P10=%04x PM10=%04x PMC10=%04x", s->p[10], s->pm[10],
                     s->pmc[10]);

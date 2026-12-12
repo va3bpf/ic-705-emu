@@ -7,7 +7,8 @@
  *     have their module clocks stopped after reset, and nothing here starts
  *     them;
  *   - the LCD, set up as the stock firmware does it (lcd.c): supply rails,
- *     VDC5, pins, backlight through the sub-CPU. It shows the program's
+ *     VDC5, pins, backlight through the sub-CPU, its level from the light
+ *     sensor as the stock automatic backlight. It shows the program's
  *     uptime;
  *   - the POWER LED (PWRDS, P10_3) stays on while it runs, as with the stock
  *     firmware (a blinking LED there means sleep);
@@ -169,7 +170,7 @@ static void __attribute__((noreturn)) switch_off(void)
 
 int main(void)
 {
-    uint32_t mark, held_since = 0, secs = 0;
+    uint32_t mark, held_since = 0, secs = 0, tenths = 0;
     int held = 0;
 
     pmu_start();
@@ -198,9 +199,11 @@ int main(void)
     for (;;) {
         uint32_t now = lcd_ticks();
 
-        if (now - mark >= TICKS_PER_SEC) {
-            mark += TICKS_PER_SEC;
-            uptime(++secs);
+        if (now - mark >= TICKS_PER_SEC / 10) {
+            mark += TICKS_PER_SEC / 10;
+            lcd_auto_backlight(0);          /* every 0.1 s, as the stock firmware */
+            if (++tenths % 10 == 0)
+                uptime(++secs);
         }
         if (power_down()) {
             if (!held) {

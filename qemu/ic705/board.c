@@ -13,7 +13,9 @@
  *                        high = on). The LCD is taken to be on one of them:
  *                        it is dark while the stock firmware is off. Not
  *                        traced on the schematic.
- *   input from outside   P8_7 PWRK and P3_9 VBUS, the deep-standby wake-ups
+ *   latch and direction  P7_13 UPWS: the USB hub's supply (usbf.c)
+ *   input from outside   P8_7 PWRK and P3_9 VBUS, the deep-standby wake-ups;
+ *                        usbf.c drives P3_9 with its cable
  * Devices drive RZ input pins with ic705_set_pin(). P11_4 is SD_CD: low with a
  * card in, and low without slot power too (its pull-up goes to the slot's
  * 3.3 V), so a GPIO read of it means something only with SDPWS on.
@@ -172,6 +174,9 @@ static void output_changed(int port, int bit, int level)
     } else if (is_link_line(port, bit)) {
         link_line(port, bit);
     }
+    if (port == 7 && bit == 13) {
+        ic705_usbf_hub_power(rza1h_gpio_output_level(7, 13) == 1);
+    }
 }
 
 static void direction_changed(int port, int bit, int input)
@@ -186,6 +191,9 @@ static void direction_changed(int port, int bit, int input)
         board.pwrs_output = !input;
     } else if (is_link_line(port, bit)) {
         link_line(port, bit);
+    }
+    if (port == 7 && bit == 13) {
+        ic705_usbf_hub_power(rza1h_gpio_output_level(7, 13) == 1);
     }
 }
 
@@ -235,6 +243,7 @@ void ic705_board_init(MachineState *machine, ARMCPU *cpu, DeviceState *gic,
     ic705_power_init(cpu);
     ic705_touch_init(OBJECT(machine));
     ic705_panel_input_init(gpio);
+    ic705_create_usbf(gic);
     board.rtc_tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, rtc_second, NULL);
     timer_mod(board.rtc_tick, NANOSECONDS_PER_SECOND);
 

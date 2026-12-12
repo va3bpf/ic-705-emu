@@ -15,6 +15,10 @@
  * Conversions take no time: writing ADST = 1 clears ADST and sets ADF at
  * once. ADF is cleared by writing 0 to it. Other registers read back what
  * was written.
+ *
+ * RZA1H_DEBUG=adc logs the first read of each channel and each new ADCSR
+ * mode. The stock firmware scans AN0..AN7 (ADCSR 0x20ae/0x20af) and reads
+ * AN0 (PHOTOL, the automatic backlight), AN1, AN4..AN6, and AN7 alone.
  */
 #include "qemu/osdep.h"
 #include "hw/core/sysbus.h"
@@ -38,6 +42,8 @@ struct AdcState {
     uint8_t reg[RZA1H_ADC_SIZE];
     int live[ADC_CHANNELS];             /* from "vals", or UNSET */
     int preset[ADC_CHANNELS];           /* from RZA1H_ADC_VALS, or UNSET */
+    unsigned read_seen;                 /* channels read so far, for the log */
+    uint16_t last_adcsr;                /* last ADCSR written, for the log */
 };
 
 static uint16_t channel_result(AdcState *s, int ch)
@@ -54,6 +60,10 @@ static uint64_t adc_read(void *opaque, hwaddr off, unsigned size)
     uint64_t value = 0;
 
     if (off < 2 * ADC_CHANNELS && !(off & 1)) {
+        if (!(s->read_seen & BIT(off / 2))) {
+            s->read_seen |= BIT(off / 2);
+            rza1h_debug("adc", "first read of AN%d", (int)(off / 2));
+        }
         return channel_result(s, off / 2);
     }
     for (unsigned i = 0; i < size; i++) {
@@ -69,6 +79,10 @@ static void adc_write(void *opaque, hwaddr off, uint64_t value, unsigned size)
     if (off == REG_ADCSR && size == 2) {
         uint16_t old = lduw_le_p(&s->reg[REG_ADCSR]);
         uint16_t adf = old & value & ADCSR_ADF;         /* writing 0 clears ADF */
+        if (value && (uint16_t)value != s->last_adcsr) { /* each new mode, once */
+            s->last_adcsr = value;
+            rza1h_debug("adc", "ADCSR = %04x", (unsigned)(value & 0xFFFF));
+        }
 
         if (value & ADCSR_ADST) {                       /* convert at once */
             adf = ADCSR_ADF;

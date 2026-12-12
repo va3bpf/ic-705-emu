@@ -19,8 +19,17 @@
  * E000000k (bit 0 = half, bits 2..1 = tag); the reply is F, the 4th
  * character's digit, then the first three characters: "3060" -> F0333036,
  * shown as "3.06" "00". A tag with a 0x00 or 0xFF byte reads as cleared.
+ *
+ * Machine property "dsp-status" (a test hook, write only): hex words,
+ * separated by spaces or commas, queued as if the DSP had sent them; the
+ * ARM reads them out with its next 80000000 poll. The ARM sorts a word by
+ * its top nibble [FW 0x20118FA4]: 1 and 9, 2, 8 and F.
+ * "dsp-idle" (hex word, default 10000000) is the word that ends each
+ * frame; the ARM files it as a type-1 status word like any other.
  */
 #include "qemu/osdep.h"
+#include "qom/object.h"
+#include "hw/core/boards.h"
 #include "hw/arm/rz_a1h.h"
 #include "hw/arm/rza1h_debug.h"
 #include "ic705.h"
@@ -34,6 +43,7 @@ static struct {
     uint32_t status[STATUS_QUEUE];
     int nstatus;
     bool sending;               /* status frame in progress (FLAG2 high) */
+    uint32_t idle;              /* word that ends a frame */
     int sent;
 } dsp;
 
@@ -88,7 +98,7 @@ static uint8_t dsp_transfer(void *opaque, uint8_t mosi, bool frame_start)
     }
     if (dsp.byte == 0) {
         dsp.tx_word = !dsp.sending ? 0xFFFFFFFFu :
-                      dsp.sent < dsp.nstatus ? dsp.status[dsp.sent] : 0x10000000u;
+                      dsp.sent < dsp.nstatus ? dsp.status[dsp.sent] : dsp.idle;
     }
     miso = dsp.tx_word >> (24 - 8 * dsp.byte);
     dsp.rx_word = dsp.rx_word << 8 | mosi;
@@ -106,6 +116,42 @@ static uint8_t dsp_transfer(void *opaque, uint8_t mosi, bool frame_start)
     return miso;
 }
 
+static void status_prop_set(Object *obj, const char *value, Error **errp)
+{
+    const char *p = value;
+    char *end;
+
+    while (p && *p) {
+        uint32_t w = strtoul(p, &end, 16);
+
+        if (end == p) {
+            p++;                                    /* a separator */
+            continue;
+        }
+        if (dsp.nstatus < STATUS_QUEUE) {
+            dsp.status[dsp.nstatus++] = w;
+            rza1h_debug("dsp", "status word %08x queued", w);
+        }
+        p = end;
+    }
+}
+
+static char *status_prop_get(Object *obj, Error **errp)
+{
+    return g_strdup("");
+}
+
+static void idle_prop_set(Object *obj, const char *value, Error **errp)
+{
+    dsp.idle = value && *value ? strtoul(value, NULL, 16) : 0x10000000u;
+    rza1h_debug("dsp", "idle word %08x", dsp.idle);
+}
+
+static char *idle_prop_get(Object *obj, Error **errp)
+{
+    return g_strdup_printf("%08x", dsp.idle);
+}
+
 void ic705_dsp_attach(int channel)
 {
     static const IC705SpiSlave slave = { .transfer = dsp_transfer };
@@ -114,4 +160,9 @@ void ic705_dsp_attach(int channel)
     if (!(e && !strcmp(e, "off"))) {
         rza1h_rspi_attach(channel, &slave);
     }
+    dsp.idle = 0x10000000u;
+    object_property_add_str(OBJECT(qdev_get_machine()), "dsp-status",
+                            status_prop_get, status_prop_set);
+    object_property_add_str(OBJECT(qdev_get_machine()), "dsp-idle",
+                            idle_prop_get, idle_prop_set);
 }

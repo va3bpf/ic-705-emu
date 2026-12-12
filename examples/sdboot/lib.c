@@ -42,6 +42,8 @@ int vformat(char *out, int size, const char *fmt, va_list ap)
             pad = '0', fmt++;
         while (*fmt >= '0' && *fmt <= '9')
             width = width * 10 + *fmt++ - '0';
+        if (*fmt == 'l')                /* long is 32 bits: as without */
+            fmt++;
         switch (*fmt) {
         case 's':
             for (s = va_arg(ap, const char *); *s; s++, width--)
